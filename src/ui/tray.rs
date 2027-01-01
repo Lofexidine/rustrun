@@ -1,5 +1,5 @@
 use windows::{
-    core::{w, HSTRING, PCWSTR},
+    core::{HSTRING, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -72,7 +72,11 @@ impl TrayIcon {
                 hIcon: lightning().map_err(|e| e.to_string())?,
                 ..Default::default()
             };
-            data.szTip[..7].copy_from_slice(w!("RustRun").as_wide());
+            let tip: Vec<u16> = format!("RustRun {} - Alt+Space", crate::version::VERSION)
+                .encode_utf16()
+                .take(data.szTip.len() - 1)
+                .collect();
+            data.szTip[..tip.len()].copy_from_slice(&tip);
             let tray = Self { data };
             tray.restore()?;
             Ok(tray)
@@ -88,8 +92,9 @@ impl TrayIcon {
     pub fn show_context_menu(&self, autostart_checked: bool) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
+            let open_label = format!("打开 RustRun {} (Alt+Space)", crate::version::VERSION);
             for (id, title) in [
-                (IDM_TRAY_OPEN, "打开 RustRun (Alt+Space)"),
+                (IDM_TRAY_OPEN, open_label.as_str()),
                 (IDM_TRAY_SETTINGS, "设置..."),
                 (0, ""),
                 (IDM_TRAY_REBUILD_INDEX, "立即重建软件索引"),

@@ -1,6 +1,6 @@
 [package]
 name = "rustrun"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "使用纯 Rust + Win32/Direct2D 编写的高性能、低内存 Windows 快速启动器"
 

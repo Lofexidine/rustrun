@@ -53,6 +53,8 @@ cargo test --release --locked search_baseline -- --ignored --nocapture
 
 产物位于 `target\release\rustrun.exe`。
 
+构建时会通过 `git describe --tags --always --dirty` 读取当前 tag 作为版本号，写入 exe 的 `VERSIONINFO` 资源，并显示在托盘提示、托盘菜单与设置窗口标题中；也可用环境变量 `RUST_RUN_VERSION_OVERRIDE` 手动指定版本。
+
 ## License
 
 本项目基于 [MIT License](LICENSE) 开源。
