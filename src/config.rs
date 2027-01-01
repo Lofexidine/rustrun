@@ -46,7 +46,7 @@ impl Default for GeneralConfig {
 }
 
 /// 绿色免安装软件扫描设置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PortableConfig {
     /// 自定义绿色软件扫描根目录

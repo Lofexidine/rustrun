@@ -34,7 +34,7 @@ use windows::{
         Graphics::Gdi::*,
         System::{Com::*, LibraryLoader::GetModuleHandleW},
         UI::{
-            Controls::{EM_GETSEL, EM_SETSEL},
+            Controls::{EM_GETSEL, EM_SETCUEBANNER, EM_SETSEL},
             HiDpi::*,
             Input::KeyboardAndMouse::*,
             Shell::*,
@@ -260,6 +260,7 @@ struct App {
     scale: f32,
     work: RECT,
     visible: bool,
+    geometry: Option<(i32, i32, i32, i32, f32)>,
     taskbar: u32,
     cfg: AppConfig,
     paths: AppPaths,
@@ -304,10 +305,7 @@ fn needs_confirmation(
 impl App {
     unsafe fn theme(&mut self) {
         self.palette = theme::resolve_palette(&self.cfg.general.theme);
-        COLORS.set((
-            rgb(self.palette.text_primary),
-            rgb(input_color(&self.palette)),
-        ));
+        COLORS.set((rgb(self.palette.text_primary), rgb(self.palette.window_bg)));
         theme::apply_window_backdrop(self.h.0 as _, self.palette.dark);
         let _ = InvalidateRect(Some(self.edit), None, true);
         self.redraw();
@@ -328,14 +326,19 @@ impl App {
         let y = (r.top + (r.bottom - r.top) / 5)
             .min(r.bottom - ht)
             .max(r.top);
-        let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), x, y, width, ht, SWP_NOACTIVATE);
-        let _ = SetWindowPos(
+        let geometry = (x, y, width, ht, self.scale);
+        if self.geometry == Some(geometry) {
+            self.redraw();
+            return;
+        }
+        let placed = SetWindowPos(self.h, Some(HWND_TOPMOST), x, y, width, ht, SWP_NOACTIVATE);
+        let edit_placed = SetWindowPos(
             self.edit,
             None,
             self.px(58.),
-            self.px(19.),
-            self.px(594.),
-            self.px(32.),
+            self.px(17.),
+            self.px(538.),
+            self.px(35.),
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
         self.renderer.resize(width as _, ht as _);
@@ -347,8 +350,11 @@ impl App {
             self.px(RADIUS * 2.),
             self.px(RADIUS * 2.),
         );
+        self.geometry = None;
         if SetWindowRgn(self.h, Some(region), true) == 0 {
             let _ = DeleteObject(region.into());
+        } else if placed.is_ok() && edit_placed.is_ok() {
+            self.geometry = Some(geometry);
         }
         self.redraw();
     }
@@ -363,9 +369,10 @@ impl App {
             return;
         }
         self.work = info.rcWork;
+        self.geometry = None;
         self.layout();
         self.scale = GetDpiForWindow(self.h) as f32 / 96.;
-        let old = std::mem::replace(&mut self.font, font((22. * self.scale).round() as _));
+        let old = std::mem::replace(&mut self.font, font((24. * self.scale).round() as _));
         SendMessageW(
             self.edit,
             WM_SETFONT,
@@ -407,11 +414,11 @@ impl App {
         if !self.visible {
             return;
         }
-        self.query = value(self.edit);
+        self.refresh_query(value(self.edit));
+    }
+    unsafe fn refresh_query(&mut self, query: String) {
+        self.query = query;
         let seq = self.workers.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        self.results =
-            self.router
-                .query_sync(&self.query, &self.cfg, &self.catalog, &self.frecency);
         self.selected = 0;
         self.pending = None;
         self.hint.clear();
@@ -433,6 +440,12 @@ impl App {
             }
             _ => {}
         }
+        self.results = if exclusive {
+            Vec::new()
+        } else {
+            self.router
+                .query_local(&self.query, &self.cfg, &self.catalog, &self.frecency)
+        };
         self.update();
     }
     unsafe fn update(&mut self) {
@@ -691,8 +704,13 @@ impl App {
                 if let Some(c) =
                     show_settings_dialog(self.h.0 as _, &self.cfg, &self.paths, self.catalog.len())
                 {
+                    let reindex = c.portable != self.cfg.portable
+                        || (c.portable.use_everything_discovery
+                            && c.everything.instance != self.cfg.everything.instance);
                     self.apply(c)?;
-                    self.rebuild();
+                    if reindex {
+                        self.rebuild();
+                    }
                 }
                 if self.visible {
                     let _ = SetForegroundWindow(self.h);
@@ -739,7 +757,13 @@ impl App {
             WM_SETTINGCHANGE | WM_THEMECHANGED => self.theme(),
             WM_DPICHANGED if self.visible => self.show(),
             WM_APP_WORKER_EVENT => self.events(),
-            QUERY => self.refresh(),
+            QUERY if self.visible => {
+                // 只合并编辑通知。索引、设置和窗口关闭仍能强制刷新相同输入。
+                let query = value(self.edit);
+                if query != self.query {
+                    self.refresh_query(query);
+                }
+            }
             KEY => self.action(w.0, true),
             WM_MOUSEWHEEL => self.action(if (w.0 >> 16) as i16 > 0 { 10 } else { 11 }, false),
             WM_MOUSELEAVE => {
@@ -850,6 +874,12 @@ unsafe fn init(h: HWND, cfg: AppConfig, paths: AppPaths) -> Result<App, String> 
         None,
     )
     .map_err(|e| e.to_string())?;
+    SendMessageW(
+        edit,
+        EM_SETCUEBANNER,
+        Some(WPARAM(1)),
+        Some(LPARAM(w!("搜索应用、文件和窗口").as_ptr() as _)),
+    );
     SetWindowSubclass(edit, Some(edit_proc), 1, h.0 as _)
         .ok()
         .map_err(|e| e.to_string())?;
@@ -860,6 +890,7 @@ unsafe fn init(h: HWND, cfg: AppConfig, paths: AppPaths) -> Result<App, String> 
         scale: 1.,
         work: RECT::default(),
         visible: false,
+        geometry: None,
         taskbar: RegisterWindowMessageW(w!("TaskbarCreated")),
         palette: theme::resolve_palette(&cfg.general.theme),
         renderer: LauncherRenderer::new(h.0 as _)?,
@@ -988,7 +1019,12 @@ mod tests {
             SetWindowTextW(app.edit, w!("中文输入")).unwrap();
             app.refresh();
             assert_eq!(app.query, "中文输入");
-            app.results.push(dummy());
+            let seq = app.workers.generation.load(Ordering::Acquire);
+            app.message(QUERY, WPARAM(0), LPARAM(0));
+            assert_eq!(seq, app.workers.generation.load(Ordering::Acquire));
+            app.refresh();
+            assert_eq!(seq + 1, app.workers.generation.load(Ordering::Acquire));
+            app.results = vec![dummy()];
             app.update();
             app.paint();
             app.action(1, true);

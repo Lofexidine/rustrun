@@ -1,5 +1,6 @@
 use crate::config::AppConfig;
 use crate::core::model::{BuiltInIcon, IconKey, ResultAction, SearchResult, SecondaryAction};
+use crate::core::pinyin::PreparedQuery;
 use crate::indexer::app_entry::{AppEntry, IndexedApp};
 use crate::plugins::{Plugin, QueryContext};
 use std::path::PathBuf;
@@ -29,10 +30,10 @@ impl AppsPlugin {
     }
 
     /// 分别匹配名称、别名与描述索引，取最高分；仅名称命中时保留高亮索引
-    fn best_match(app: &IndexedApp, query: &str) -> Option<BestMatch> {
+    fn best_match(app: &IndexedApp, query: &PreparedQuery) -> Option<BestMatch> {
         let mut best: Option<BestMatch> = None;
 
-        if let Some(m) = app.name_index.match_query(query) {
+        if let Some(m) = app.name_index.match_prepared(query) {
             best = Some(BestMatch {
                 score: m.score,
                 matched_indices: m.matched_indices,
@@ -41,7 +42,7 @@ impl AppsPlugin {
 
         // 别名命中：分数更高才替换（严格大于，同分时优先保留名称命中与高亮索引）
         for alias in &app.alias_indices {
-            if let Some(m) = alias.match_query(query) {
+            if let Some(m) = alias.match_prepared(query) {
                 if best.as_ref().map_or(true, |b| m.score > b.score) {
                     best = Some(BestMatch {
                         score: m.score,
@@ -53,7 +54,7 @@ impl AppsPlugin {
 
         // 描述命中：同样只在分数更高时替换
         if let Some(desc) = &app.desc_index {
-            if let Some(m) = desc.match_query(query) {
+            if let Some(m) = desc.match_prepared(query) {
                 if best.as_ref().map_or(true, |b| m.score > b.score) {
                     best = Some(BestMatch {
                         score: m.score,
@@ -89,11 +90,8 @@ impl AppsPlugin {
     }
 
     /// 构造单条应用结果
-    fn build_result(entry: &AppEntry, best: BestMatch, ctx: &QueryContext<'_>) -> SearchResult {
-        let id = Self::result_id(entry);
-        // 综合得分 = 拼音匹配分 + 来源基础权重 + Frecency 历史加权
-        let score = best.score + entry.base_priority + ctx.frecency.boost_score(&id);
-
+    fn build_result(entry: &AppEntry, best: BestMatch, id: String) -> SearchResult {
+        let score = best.score;
         let is_uwp = entry.uwp_aumid.is_some();
 
         let icon = if is_uwp {
@@ -191,18 +189,33 @@ impl Plugin for AppsPlugin {
             return Vec::new();
         }
 
-        let mut results: Vec<SearchResult> = Vec::new();
+        let limit = ctx.config.general.max_results.min(MAX_PLUGIN_RESULTS);
+        if limit == 0 {
+            return Vec::new();
+        }
+        let query = PreparedQuery::new(query);
+        let mut top: Vec<(&AppEntry, BestMatch, String)> = Vec::with_capacity(limit);
         for app in &ctx.catalog.items {
-            let Some(best) = Self::best_match(app, query) else {
+            let Some(mut best) = Self::best_match(app, &query) else {
                 continue;
             };
-            results.push(Self::build_result(&app.entry, best, ctx));
+            let entry = &app.entry;
+            let id = Self::result_id(entry);
+            best.score += entry.base_priority + ctx.frecency.boost_score(&id);
+            // 分数降序、标题升序，完全相同的项按目录顺序保留。
+            let pos = top.partition_point(|(other, hit, _)| {
+                hit.score > best.score || (hit.score == best.score && other.name <= entry.name)
+            });
+            if pos < limit {
+                if top.len() == limit {
+                    top.pop();
+                }
+                top.insert(pos, (entry, best, id));
+            }
         }
-
-        // 分数降序；同分时按标题排序，保证结果稳定
-        results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
-        results.truncate(MAX_PLUGIN_RESULTS);
-        results
+        top.into_iter()
+            .map(|(entry, best, id)| Self::build_result(entry, best, id))
+            .collect()
     }
 }
 
@@ -246,6 +259,19 @@ mod tests {
     }
 
     #[test]
+    fn top_k_retains_late_winner_and_stable_ties() {
+        let mut entries: Vec<_> = (0..250)
+            .map(|i| entry("微信", &format!("{i}.exe"), AppSource::StartMenu, 100))
+            .collect();
+        entries[249].base_priority += 1;
+        let results = run_query(entries, "wx", &FrecencyStore::default());
+        assert_eq!(results.len(), 8);
+        assert_eq!(results[0].id, "app:249.exe");
+        assert_eq!(results[7].id, "app:6.exe");
+        assert!(results.iter().all(|r| r.matched_indices == [0, 1]));
+    }
+
+    #[test]
     fn matches_chinese_query_with_highlight() {
         let frecency = FrecencyStore::default();
         let entries = vec![entry(
@@ -257,7 +283,10 @@ mod tests {
         let results = run_query(entries, "微信", &frecency);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].title, "微信");
-        assert_eq!(results[0].id, "app:c:\\program files\\tencent\\wechat\\wechat.exe");
+        assert_eq!(
+            results[0].id,
+            "app:c:\\program files\\tencent\\wechat\\wechat.exe"
+        );
         // 名称命中时必须给出高亮索引，且与标题字符一一对应
         assert_eq!(results[0].matched_indices, vec![0, 1]);
         assert_eq!(results[0].plugin_id, "apps");
@@ -332,7 +361,10 @@ mod tests {
         ));
         assert!(matches!(
             r.primary_action,
-            ResultAction::Launch { as_admin: false, .. }
+            ResultAction::Launch {
+                as_admin: false,
+                ..
+            }
         ));
         assert!(r.admin_action().is_some());
         assert!(r.reveal_action().is_some());

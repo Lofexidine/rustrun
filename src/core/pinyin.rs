@@ -27,6 +27,24 @@ pub struct MatchResult {
     pub matched_indices: Vec<usize>,
 }
 
+/// 相同输入只做一次空白过滤与大小写转换。
+pub(crate) struct PreparedQuery {
+    chars: Vec<char>,
+    compact: String,
+}
+
+impl PreparedQuery {
+    pub(crate) fn new(query: &str) -> Self {
+        let chars: Vec<_> = query
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let compact = chars.iter().collect();
+        Self { chars, compact }
+    }
+}
+
 impl PinyinIndex {
     /// 从原始标题/别名构建预计算拼音索引
     pub fn new(text: &str) -> Self {
@@ -76,24 +94,17 @@ impl PinyinIndex {
 
     /// 对用户输入的查询串执行全拼 / 首字母 / 多音字 / 混合 / 驼峰 / 模糊匹配
     pub fn match_query(&self, query: &str) -> Option<MatchResult> {
-        let q_trimmed = query.trim();
-        if q_trimmed.is_empty() {
-            return None;
-        }
+        self.match_prepared(&PreparedQuery::new(query))
+    }
 
-        // 移除查询中的多余空白以支持如 "wei xin" 匹配 "微信"
-        let q_chars: Vec<char> = q_trimmed
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
+    pub(crate) fn match_prepared(&self, query: &PreparedQuery) -> Option<MatchResult> {
+        let q_chars = &query.chars;
         if q_chars.is_empty() {
             return None;
         }
 
         // 1. 快速路径：原字符串精确或连续子串命中（中文或英文直接命中）
-        let q_compact: String = q_chars.iter().collect();
-        if let Some(byte_pos) = self.raw_lower_str.find(&q_compact) {
+        if let Some(byte_pos) = self.raw_lower_str.find(&query.compact) {
             let start_char = self.raw_lower_str[..byte_pos].chars().count();
             let q_len = q_chars.len();
             let matched_indices: Vec<usize> = (start_char..start_char + q_len).collect();
@@ -125,7 +136,7 @@ impl PinyinIndex {
         const MAX_STEPS: usize = 4096;
 
         self.dfs_match(
-            &q_chars,
+            q_chars,
             0,
             0,
             None,

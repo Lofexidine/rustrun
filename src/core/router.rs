@@ -168,19 +168,25 @@ impl QueryRouter {
         catalog: &AppCatalog,
         frecency: &FrecencyStore,
     ) -> Vec<SearchResult> {
+        let mode = self.classify_everything(raw_query, config);
+        if matches!(mode, EverythingQueryMode::Exclusive { .. }) {
+            return Vec::new();
+        }
+        self.query_local(raw_query, config, catalog, frecency)
+    }
+
+    /// 调用者已排除 Everything 独占模式。
+    pub(crate) fn query_local(
+        &self,
+        raw_query: &str,
+        config: &AppConfig,
+        catalog: &AppCatalog,
+        frecency: &FrecencyStore,
+    ) -> Vec<SearchResult> {
         let trimmed = raw_query.trim();
         if trimmed.is_empty() {
             return Vec::new();
         }
-
-        // Everything 独占前缀：同步侧不出任何结果，全部交给异步线程
-        if matches!(
-            self.classify_everything(raw_query, config),
-            EverythingQueryMode::Exclusive { .. }
-        ) {
-            return Vec::new();
-        }
-
         // 只运行命中的本地独占插件，保留原始输入中的前缀与分隔空白。
         let exclusive = self.exclusive_plugin(raw_query, config);
 
@@ -517,6 +523,69 @@ mod tests {
         let merged = router.merge_async_results(vec![sync], vec![ev], 10, true);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].title, "文件");
+    }
+
+    #[test]
+    #[ignore = "Release 下单独运行，避免其他测试干扰计时"]
+    fn search_baseline() {
+        use std::{
+            hash::{DefaultHasher, Hash, Hasher},
+            time::Instant,
+        };
+        let router = QueryRouter::new();
+        let mut cfg = AppConfig::default();
+        let history = FrecencyStore::default();
+        let names = [
+            "微信",
+            "网易云音乐",
+            "Visual Studio Code",
+            "Windows Terminal",
+            "重庆银行",
+            "文件管理器",
+            "PowerShell",
+            "Calculator",
+        ];
+        let catalog = AppCatalog::from_entries(
+            (0..1000)
+                .map(|i| {
+                    let mut e = entry(
+                        &format!("{} {i}", names[i % names.len()]),
+                        &format!(r"D:\Apps\{i}.exe"),
+                    );
+                    e.aliases.push(format!("AppTool{i}"));
+                    e.description = format!("Desktop utility {i}");
+                    e
+                })
+                .collect(),
+        );
+        let mut hash = DefaultHasher::new();
+        for windows in [false, true] {
+            cfg.plugins.window_walker_enabled = windows;
+            cfg.plugins.apps_enabled = !windows;
+            for q in [
+                "a", "wx", "weixin", "微信", "cqyh", "vsc", "zzzzzzzz", "w", "w ",
+            ] {
+                let run = || router.query_sync(q, &cfg, &catalog, &history);
+                let results = run();
+                if !windows {
+                    format!("{results:?}").hash(&mut hash);
+                }
+                let mut samples = [0; 101];
+                for t in &mut samples {
+                    let start = Instant::now();
+                    drop(std::hint::black_box(run()));
+                    *t = start.elapsed().as_micros();
+                }
+                samples.sort_unstable();
+                println!(
+                    "windows={windows} {q:?} n={} p50={} p95={} us",
+                    results.len(),
+                    samples[50],
+                    samples[95]
+                );
+            }
+        }
+        println!("local results hash {:x}", hash.finish());
     }
 
     #[test]

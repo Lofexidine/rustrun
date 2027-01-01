@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::core::model::{BuiltInIcon, IconKey, ResultAction, SearchResult};
-use crate::core::pinyin::PinyinIndex;
+use crate::core::pinyin::{PinyinIndex, PreparedQuery};
 use crate::plugins::{Plugin, QueryContext};
 use std::sync::OnceLock;
 
@@ -411,11 +411,12 @@ impl Plugin for WinSettingsPlugin {
         if query.is_empty() {
             return Vec::new();
         }
+        let prepared = PreparedQuery::new(query);
 
         let mut results = Vec::new();
         for entry in settings_table() {
-            let title_match = entry.title_index.match_query(query);
-            let keyword_match = entry.keyword_index.match_query(query);
+            let title_match = entry.title_index.match_prepared(&prepared);
+            let keyword_match = entry.keyword_index.match_prepared(&prepared);
 
             let mut best_score = i32::MIN;
             let mut matched_indices = Vec::new();
