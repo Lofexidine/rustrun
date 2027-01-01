@@ -1,5 +1,5 @@
 use windows::{
-    core::{w, HSTRING, PCWSTR},
+    core::{HSTRING, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -61,7 +61,7 @@ pub struct TrayIcon {
     data: NOTIFYICONDATAW,
 }
 impl TrayIcon {
-    pub fn create(hwnd: isize, callback_msg: u32) -> Result<Self, String> {
+    pub fn create(hwnd: isize, callback_msg: u32, hotkey: &str) -> Result<Self, String> {
         unsafe {
             let mut data = NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as _,
@@ -72,10 +72,25 @@ impl TrayIcon {
                 hIcon: lightning().map_err(|e| e.to_string())?,
                 ..Default::default()
             };
-            data.szTip[..7].copy_from_slice(w!("RustRun").as_wide());
+            Self::fill_tip(&mut data, hotkey);
             let tray = Self { data };
             tray.restore()?;
             Ok(tray)
+        }
+    }
+    fn fill_tip(data: &mut NOTIFYICONDATAW, hotkey: &str) {
+        data.szTip.fill(0);
+        let tip = format!("RustRun {hotkey} - {}", crate::version::VERSION);
+        let capacity = data.szTip.len() - 1;
+        for (slot, unit) in data.szTip.iter_mut().take(capacity).zip(tip.encode_utf16()) {
+            *slot = unit;
+        }
+    }
+    pub fn update_hotkey(&mut self, hotkey: &str) {
+        Self::fill_tip(&mut self.data, hotkey);
+        // Keep the new tip even if Explorer is restarting; restore() reuses it.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.data);
         }
     }
     pub(super) fn restore(&self) -> Result<(), String> {
@@ -85,11 +100,12 @@ impl TrayIcon {
                 .map_err(|e| e.to_string())
         }
     }
-    pub fn show_context_menu(&self, autostart_checked: bool) {
+    pub fn show_context_menu(&self, autostart_checked: bool, hotkey: &str) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
+            let open_label = format!("打开 RustRun {} ({hotkey})", crate::version::VERSION);
             for (id, title) in [
-                (IDM_TRAY_OPEN, "打开 RustRun (Alt+Space)"),
+                (IDM_TRAY_OPEN, open_label.as_str()),
                 (IDM_TRAY_SETTINGS, "设置..."),
                 (0, ""),
                 (IDM_TRAY_REBUILD_INDEX, "立即重建软件索引"),
@@ -131,5 +147,26 @@ impl Drop for TrayIcon {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
             let _ = DestroyIcon(self.data.hIcon);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_tip_uses_updated_hotkey_and_clears_old_tail() {
+        let mut data = NOTIFYICONDATAW::default();
+        TrayIcon::fill_tip(&mut data, "Ctrl+Shift+F12");
+        let first = String::from_utf16_lossy(&data.szTip);
+        assert!(first.starts_with("RustRun Ctrl+Shift+F12 - "));
+        TrayIcon::fill_tip(&mut data, "Win+R");
+        let end = data.szTip.iter().position(|&unit| unit == 0).unwrap();
+        let second = String::from_utf16_lossy(&data.szTip[..end]);
+        assert_eq!(
+            second,
+            format!("RustRun Win+R - {}", crate::version::VERSION)
+        );
+        assert!(data.szTip[end..].iter().all(|&unit| unit == 0));
     }
 }

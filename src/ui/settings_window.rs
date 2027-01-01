@@ -176,6 +176,17 @@ impl Dialog {
             }};
         }
         let g = &c.general;
+        control(
+            0,
+            0,
+            w!("STATIC"),
+            &format!("版本 {}", crate::version::VERSION),
+            0,
+            32,
+            319,
+            516,
+            48,
+        )?;
         label!(0, "唤起热键", 76);
         let key = control(
             0,
@@ -483,10 +494,11 @@ pub fn show_settings_dialog(
             lpszClassName: class,
             ..Default::default()
         });
+        let title = HSTRING::from(format!("RustRun 设置 - {}", crate::version::VERSION));
         let h = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             class,
-            w!("RustRun 设置"),
+            &title,
             WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -551,7 +563,7 @@ mod tests {
         unsafe {
             unsafe extern "system" fn save(_: HWND, _: u32, id: usize, _: u32) {
                 let h = GetActiveWindow();
-                if value(h) == "RustRun 设置" {
+                if value(h).starts_with("RustRun 设置") {
                     let _ = KillTimer(None, id);
                     let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(1), LPARAM(0));
                 }

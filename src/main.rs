@@ -7,6 +7,7 @@ pub mod indexer;
 pub mod platform;
 pub mod plugins;
 pub mod ui;
+pub mod version;
 
 use windows::{
     core::{w, HSTRING},
