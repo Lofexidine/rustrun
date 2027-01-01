@@ -28,7 +28,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     if !enabled {
         let mut key = HKEY::default();
         unsafe {
-            let status = RegOpenKeyExW(HKEY_CURRENT_USER, RUN, 0, KEY_SET_VALUE, &mut key);
+            let status = RegOpenKeyExW(HKEY_CURRENT_USER, RUN, None, KEY_SET_VALUE, &mut key);
             if status == ERROR_FILE_NOT_FOUND {
                 return Ok(());
             }

@@ -33,7 +33,7 @@ pub fn read_pe_metadata(path: &Path) -> PeMetadata {
         let mut buffer = vec![0u8; size as usize];
         if GetFileVersionInfoW(
             PCWSTR(wide_path.as_ptr()),
-            0,
+            None,
             size,
             buffer.as_mut_ptr() as *mut c_void,
         )

@@ -52,8 +52,8 @@ type Brush = ID2D1SolidColorBrush;
 fn color([r, g, b, a]: [f32; 4]) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
 }
-fn pt(x: f32, y: f32) -> D2D_POINT_2F {
-    D2D_POINT_2F { x, y }
+fn pt(x: f32, y: f32) -> windows_numerics::Vector2 {
+    windows_numerics::Vector2 { x, y }
 }
 fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
     D2D_RECT_F {

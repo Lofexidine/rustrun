@@ -127,7 +127,7 @@ pub fn to_hotkey_control_word(spec: HotkeySpec) -> u16 {
 pub fn register_global_hotkey(hwnd: isize, id: i32, spec: HotkeySpec) -> Result<(), String> {
     unsafe {
         RegisterHotKey(
-            HWND(hwnd as _),
+            Some(HWND(hwnd as _)),
             id,
             HOT_KEY_MODIFIERS(spec.modifiers) | MOD_NOREPEAT,
             spec.vk,
@@ -143,7 +143,7 @@ pub fn register_global_hotkey(hwnd: isize, id: i32, spec: HotkeySpec) -> Result<
 
 pub fn unregister_global_hotkey(hwnd: isize, id: i32) {
     unsafe {
-        let _ = UnregisterHotKey(HWND(hwnd as _), id);
+        let _ = UnregisterHotKey(Some(HWND(hwnd as _)), id);
     }
 }
 

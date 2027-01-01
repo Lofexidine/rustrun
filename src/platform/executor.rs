@@ -43,7 +43,7 @@ fn launch(target: &str, args: Option<&str>, dir: Option<&str>, admin: bool) -> R
 
 fn activate(hwnd: HWND) -> Result<(), String> {
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return Err("目标窗口已失效".into());
         }
         if IsIconic(hwnd).as_bool() {
@@ -72,7 +72,7 @@ fn system_command(kind: SystemCommandKind) -> Result<(), String> {
     match kind {
         Lock => unsafe { LockWorkStation() }.map_err(|e| format!("锁屏失败：{e}")),
         Sleep | Hibernate => {
-            if unsafe { SetSuspendState(kind == Hibernate, false, false) }.as_bool() {
+            if unsafe { SetSuspendState(u8::from(kind == Hibernate), 0, 0) } != 0 {
                 Ok(())
             } else {
                 Err(format!(
@@ -163,10 +163,10 @@ pub fn execute_action(action: &ResultAction) -> Result<(), String> {
         ActivateWindow { hwnd } => activate(HWND(*hwnd as _)),
         CloseWindow { hwnd } => unsafe {
             let window = HWND(*hwnd as _);
-            if !IsWindow(window).as_bool() {
+            if !IsWindow(Some(window)).as_bool() {
                 return Err("目标窗口已失效".into());
             }
-            PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0))
+            PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))
                 .map_err(|e| format!("关闭窗口失败：{e}"))
         },
         SystemCommand { kind } => system_command(*kind),
@@ -189,7 +189,7 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
             0,
             0,
             0,
-            HWND_MESSAGE,
+            Some(HWND_MESSAGE),
             None,
             None,
             None,
@@ -199,21 +199,21 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
             let mem = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2)?;
             let ptr = GlobalLock(mem).cast::<u16>();
             if ptr.is_null() {
-                let err = windows::core::Error::from_win32();
-                let _ = GlobalFree(mem);
+                let err = windows::core::Error::from_thread();
+                let _ = GlobalFree(Some(mem));
                 return Err(err);
             }
             ptr.copy_from_nonoverlapping(data.as_ptr(), data.len());
             let _ = GlobalUnlock(mem);
-            let write = OpenClipboard(owner).and_then(|_| {
-                let transfer =
-                    EmptyClipboard().and_then(|_| SetClipboardData(CF_UNICODETEXT, HANDLE(mem.0)));
+            let write = OpenClipboard(Some(owner)).and_then(|_| {
+                let transfer = EmptyClipboard()
+                    .and_then(|_| SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))));
                 let _ = CloseClipboard();
                 transfer
             });
             // 仅在 SetClipboardData 成功后将内存所有权交给系统。
             if write.is_err() {
-                let _ = GlobalFree(mem);
+                let _ = GlobalFree(Some(mem));
             }
             write.map(|_| ())
         })();

@@ -22,7 +22,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, HCURSOR, HICON,
-    HMENU, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SMTO_ABORTIFHUNG,
+    HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SMTO_ABORTIFHUNG,
     SendMessageTimeoutW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE,
     WNDCLASSEXW, WNDCLASS_STYLES, WM_COPYDATA,
 };
@@ -267,7 +267,7 @@ impl EverythingClient {
             }
 
             let peeked = unsafe {
-                PeekMessageW(&mut msg, hidden.hwnd, 0, 0, PM_REMOVE).0 != 0
+                PeekMessageW(&mut msg, Some(hidden.hwnd), 0, 0, PM_REMOVE).0 != 0
             };
             if peeked {
                 unsafe {
@@ -664,14 +664,14 @@ impl HiddenWindow {
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
-                HMENU::default(),
-                hinstance,
+                Some(HWND_MESSAGE),
+                None,
+                Some(hinstance),
                 None,
             ) {
                 Ok(hwnd) => hwnd,
                 Err(err) => {
-                    let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), hinstance);
+                    let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), Some(hinstance));
                     return Err(EverythingError::Win32(format!(
                         "CreateWindowExW 失败: {}",
                         err
@@ -693,7 +693,7 @@ impl Drop for HiddenWindow {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
-            let _ = UnregisterClassW(PCWSTR(self.class_name.as_ptr()), self.hinstance);
+            let _ = UnregisterClassW(PCWSTR(self.class_name.as_ptr()), Some(self.hinstance));
         }
     }
 }
