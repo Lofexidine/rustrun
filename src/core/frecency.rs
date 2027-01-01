@@ -19,10 +19,12 @@ pub struct FrecencyStore {
 
 impl FrecencyStore {
     pub fn load(path: &Path) -> Self {
-        let entries = fs::read_to_string(path)
+        let mut entries = fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str::<HashMap<String, EntryStats>>(&s).ok())
             .unwrap_or_default();
+        // 旧版使用完整 Shell 命令作为键。下次保存时一并移除旧记录。
+        entries.retain(|id, _| !id.starts_with("shell:"));
         Self {
             entries,
             file_path: Some(path.to_path_buf()),
@@ -31,6 +33,9 @@ impl FrecencyStore {
 
     /// 记录一次成功启动并持久化
     pub fn record_use(&mut self, id: &str) {
+        if id.starts_with("shell:") {
+            return;
+        }
         let now = now_secs();
         let entry = self.entries.entry(id.to_string()).or_insert(EntryStats {
             count: 0,
@@ -83,4 +88,29 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_history_is_neither_loaded_nor_saved() {
+        let path =
+            std::env::temp_dir().join(format!("rustrun-history-{}.json", std::process::id()));
+        fs::write(
+            &path,
+            r#"{"shell:old command":{"count":1,"last_used_secs":1},"app:keep":{"count":2,"last_used_secs":1}}"#,
+        )
+        .unwrap();
+        let mut store = FrecencyStore::load(&path);
+        assert_eq!(store.entries.len(), 1);
+        store.record_use("shell:new command");
+        store.record_use("shell:run");
+        store.record_use("app:keep");
+        let saved = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(!saved.contains("shell:"));
+        assert_eq!(store.entries["app:keep"].count, 3);
+    }
 }
