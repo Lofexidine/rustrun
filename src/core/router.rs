@@ -227,20 +227,12 @@ impl QueryRouter {
             return Vec::new();
         }
 
-        // Shell / Window Walker 独占前缀：只运行对应插件，避免结果杂乱
+        // Shell / Window Walker 独占前缀：只运行对应插件，保留完整 trimmed 由插件自行解析前缀与空输入提示
         let exclusive = self.exclusive_plugin(raw_query, config);
-
-        let effective_query: &str = match &exclusive {
-            Some((_, rest)) => rest.as_str(),
-            None => trimmed,
-        };
-        if effective_query.is_empty() {
-            return Vec::new();
-        }
 
         let ctx = QueryContext {
             raw: raw_query,
-            trimmed: effective_query,
+            trimmed,
             config,
             catalog,
             frecency,
