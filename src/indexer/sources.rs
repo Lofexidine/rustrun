@@ -365,14 +365,17 @@ fn scan_registry_app_paths() -> Vec<AppEntry> {
 
 #[cfg(windows)]
 fn scan_uwp_apps() -> Vec<AppEntry> {
-    use windows::core::Interface;
-    use windows::Win32::System::Com::STGM_READ;
-    use windows::Win32::UI::Shell::PropertiesSystem::{
-        IPropertyStore, PKEY_AppUserModel_ID, GPS_DEFAULT,
-    };
+    use windows::core::{Interface, GUID};
+    use windows::Win32::UI::Shell::PropertiesSystem::{GPS_DEFAULT, PROPERTYKEY};
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
         SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY,
+    };
+
+    // Windows 标准 System.AppUserModel.ID 属性键 ({9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5)
+    const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 5,
     };
 
     let mut out = Vec::new();
@@ -406,7 +409,7 @@ fn scan_uwp_apps() -> Vec<AppEntry> {
                 // 读取 AppUserModelID，仅收录真正的 UWP/MSIX 应用（含 '!' 标识）
                 if let Ok(item2) = item.cast::<IShellItem2>() {
                     if let Ok(store) = item2.GetPropertyStore(GPS_DEFAULT) {
-                        if let Some(aumid) = read_prop_string(&store, &PKEY_AppUserModel_ID) {
+                        if let Some(aumid) = read_prop_string(&store, &PKEY_APP_USER_MODEL_ID) {
                             if aumid.contains('!') {
                                 out.push(AppEntry {
                                     name,
@@ -425,7 +428,6 @@ fn scan_uwp_apps() -> Vec<AppEntry> {
                     }
                 }
             }
-            let _ = STGM_READ; // 保持导入清晰
         }
     }
     out

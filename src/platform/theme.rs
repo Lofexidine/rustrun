@@ -19,7 +19,21 @@ pub struct ThemePalette {
 
 /// 检测 Windows 当前应用主题是否为深色模式
 pub fn is_system_dark_mode() -> bool {
-    true
+    use windows::{core::w, Win32::System::Registry::*};
+    let mut light = 0u32;
+    let mut bytes = 4;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(std::ptr::addr_of_mut!(light).cast()),
+            Some(&mut bytes),
+        )
+    };
+    status.is_err() || bytes != 4 || light == 0
 }
 
 /// 根据配置与系统主题解析 Direct2D 色板
@@ -63,4 +77,17 @@ pub fn resolve_palette(mode: &ThemeMode) -> ThemePalette {
 }
 
 /// 为 Win32 窗口应用深浅色沉浸式标题栏、Win11 圆角与 Acrylic/Mica 背景（Win10 自动降级）
-pub fn apply_window_backdrop(_hwnd: isize, _dark: bool) {}
+pub fn apply_window_backdrop(hwnd: isize, dark: bool) {
+    use windows::Win32::{Foundation::HWND, Graphics::Dwm::*};
+    // 各属性独立尝试，旧系统不支持圆角或背景时仍可设置标题栏。
+    for (attr, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark)),
+        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0),
+        (DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0),
+    ] {
+        unsafe {
+            let _ =
+                DwmSetWindowAttribute(HWND(hwnd as _), attr, std::ptr::addr_of!(value).cast(), 4);
+        }
+    }
+}

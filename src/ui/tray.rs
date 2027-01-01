@@ -1,4 +1,11 @@
-/// 系统托盘菜单命令 ID 常量
+use windows::{
+    core::{w, HSTRING, PCWSTR},
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+};
 pub const IDM_TRAY_OPEN: u32 = 40001;
 pub const IDM_TRAY_SETTINGS: u32 = 40002;
 pub const IDM_TRAY_REBUILD_INDEX: u32 = 40003;
@@ -6,19 +13,123 @@ pub const IDM_TRAY_OPEN_CONFIG: u32 = 40004;
 pub const IDM_TRAY_AUTOSTART: u32 = 40005;
 pub const IDM_TRAY_EXIT: u32 = 40006;
 
-/// 系统托盘管理器
-pub struct TrayIcon {
-    _hwnd: isize,
-}
-
-impl TrayIcon {
-    pub fn create(hwnd: isize, _callback_msg: u32) -> Result<Self, String> {
-        Ok(Self { _hwnd: hwnd })
+// 4×4 子采样，边缘按覆盖率写入预乘 BGRA。
+unsafe fn lightning() -> windows::core::Result<HICON> {
+    let mut pixels = [0u32; 1024];
+    for (i, p) in pixels.iter_mut().enumerate() {
+        let mut a = 0;
+        let mut white = 0;
+        for j in 0..16 {
+            let x = (i % 32) as f32 + (j % 4) as f32 / 4. + 0.125;
+            let y = (i / 32) as f32 + (j / 4) as f32 / 4. + 0.125;
+            if ((x - 16.).abs() - 8.).max(0.).powi(2) + ((y - 16.).abs() - 8.).max(0.).powi(2)
+                > 56.25
+            {
+                continue;
+            }
+            a += 1;
+            if (y >= 4. && y < 17. && x >= 20. - (y - 4.) * 0.92 && x <= 20. - (y - 4.) * 0.32)
+                || (y >= 14.
+                    && y <= 28.
+                    && x >= 16. - (y - 14.) * 0.32
+                    && x <= 24. - (y - 14.) * 0.89)
+            {
+                white += 1;
+            }
+        }
+        let channel = |v: u32| (v * (a - white) + 255 * white) / 16;
+        *p = channel(255) << 24 | channel(30) << 16 | channel(117) << 8 | channel(244);
     }
-
-    pub fn show_context_menu(&self, _autostart_checked: bool) {}
+    let color = CreateBitmap(32, 32, 1, 32, Some(pixels.as_ptr().cast()));
+    let mask = CreateBitmap(32, 32, 1, 1, Some([0u8; 128].as_ptr().cast()));
+    let result = if color.is_invalid() || mask.is_invalid() {
+        Err(windows::core::Error::from_win32())
+    } else {
+        CreateIconIndirect(&ICONINFO {
+            fIcon: TRUE,
+            hbmMask: mask,
+            hbmColor: color,
+            ..Default::default()
+        })
+    };
+    let _ = DeleteObject(color);
+    let _ = DeleteObject(mask);
+    result
 }
 
+pub struct TrayIcon {
+    data: NOTIFYICONDATAW,
+}
+impl TrayIcon {
+    pub fn create(hwnd: isize, callback_msg: u32) -> Result<Self, String> {
+        unsafe {
+            let mut data = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as _,
+                hWnd: HWND(hwnd as _),
+                uID: 1,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: callback_msg,
+                hIcon: lightning().map_err(|e| e.to_string())?,
+                ..Default::default()
+            };
+            data.szTip[..7].copy_from_slice(w!("RustRun").as_wide());
+            let tray = Self { data };
+            tray.restore()?;
+            Ok(tray)
+        }
+    }
+    pub(super) fn restore(&self) -> Result<(), String> {
+        unsafe {
+            Shell_NotifyIconW(NIM_ADD, &self.data)
+                .ok()
+                .map_err(|e| e.to_string())
+        }
+    }
+    pub fn show_context_menu(&self, autostart_checked: bool) {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (id, title) in [
+                (IDM_TRAY_OPEN, "打开 RustRun (Alt+Space)"),
+                (IDM_TRAY_SETTINGS, "设置..."),
+                (0, ""),
+                (IDM_TRAY_REBUILD_INDEX, "立即重建软件索引"),
+                (IDM_TRAY_OPEN_CONFIG, "打开配置文件"),
+                (IDM_TRAY_AUTOSTART, "开机自启"),
+                (0, ""),
+                (IDM_TRAY_EXIT, "退出"),
+            ] {
+                if id == 0 {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                } else {
+                    let flags = if id == IDM_TRAY_AUTOSTART && autostart_checked {
+                        MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    let _ = AppendMenuW(menu, flags, id as _, &HSTRING::from(title));
+                }
+            }
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(self.data.hWnd);
+            let _ = TrackPopupMenuEx(
+                menu,
+                (TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0,
+                pt.x,
+                pt.y,
+                self.data.hWnd,
+                None,
+            );
+            let _ = PostMessageW(self.data.hWnd, WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+        }
+    }
+}
 impl Drop for TrayIcon {
-    fn drop(&mut self) {}
+    fn drop(&mut self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+            let _ = DestroyIcon(self.data.hIcon);
+        }
+    }
 }
