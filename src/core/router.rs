@@ -1,6 +1,7 @@
 use crate::config::AppConfig;
 use crate::core::frecency::FrecencyStore;
 use crate::core::model::{IconKey, ResultAction, SearchResult};
+use crate::core::prefix::exclusive_prefix;
 use crate::indexer::AppCatalog;
 use crate::plugins::{
     apps::AppsPlugin, calculator::CalculatorPlugin, everything::EverythingPlugin,
@@ -28,54 +29,6 @@ impl Default for QueryRouter {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// 字符级大小写不敏感比较
-fn char_eq_ci(a: char, b: char) -> bool {
-    a == b || a.to_lowercase().eq(b.to_lowercase())
-}
-
-/// 大小写不敏感的前缀匹配，返回前缀之后的剩余文本（按字符边界安全切分）
-fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let p = prefix.trim();
-    if p.is_empty() {
-        return None;
-    }
-
-    let mut iter = text.char_indices();
-    let mut end = 0usize;
-    for pc in p.chars() {
-        let (idx, tc) = iter.next()?;
-        if !char_eq_ci(tc, pc) {
-            return None;
-        }
-        end = idx + tc.len_utf8();
-    }
-    Some(&text[end..])
-}
-
-/// 独占前缀匹配：命中时返回去除前缀后的查询文本
-///
-/// - 字母/数字型前缀（如 `f`、`ev`、`w`）要求其后紧跟空白，避免误伤普通搜索词；
-/// - 符号型前缀（如 `>`）允许紧跟命令文本。
-fn exclusive_prefix(raw: &str, prefix: &str) -> Option<String> {
-    let p = prefix.trim();
-    if p.is_empty() {
-        return None;
-    }
-
-    let text = raw.trim_start();
-    let rest = strip_prefix_ci(text, p)?;
-
-    let needs_separator = p.chars().last().is_some_and(|c| c.is_alphanumeric());
-    if needs_separator {
-        let separated = rest.chars().next().is_some_and(|c| c.is_whitespace());
-        if !separated {
-            return None;
-        }
-    }
-
-    Some(rest.trim().to_string())
 }
 
 /// 规范化路径键：统一分隔符并转 ASCII 小写
@@ -156,7 +109,8 @@ impl QueryRouter {
 
     /// 判断当前输入应如何触发 Everything（关闭 / 前缀独占 / 全局异步混排）
     pub fn classify_everything(&self, raw_query: &str, config: &AppConfig) -> EverythingQueryMode {
-        if !config.everything.enabled {
+        // 本地独占查询优先，避免将命令或窗口查询交给 Everything。
+        if !config.everything.enabled || self.exclusive_plugin(raw_query, config).is_some() {
             return EverythingQueryMode::Disabled;
         }
         let trimmed = raw_query.trim();
@@ -168,7 +122,7 @@ impl QueryRouter {
         for prefix in &config.everything.prefixes {
             if let Some(rest) = exclusive_prefix(raw_query, prefix) {
                 return EverythingQueryMode::Exclusive {
-                    query: rest,
+                    query: rest.to_owned(),
                     max_results: config.everything.prefix_max_results,
                 };
             }
@@ -188,11 +142,11 @@ impl QueryRouter {
     /// 判断当前输入是否命中本地独占前缀插件（Shell / Window Walker）
     ///
     /// 返回 `(插件标识, 去除前缀后的查询文本)`。
-    pub fn exclusive_plugin(
+    pub fn exclusive_plugin<'a>(
         &self,
-        raw_query: &str,
+        raw_query: &'a str,
         config: &AppConfig,
-    ) -> Option<(&'static str, String)> {
+    ) -> Option<(&'static str, &'a str)> {
         if config.plugins.shell_enabled {
             if let Some(rest) = exclusive_prefix(raw_query, &config.plugins.shell_prefix) {
                 return Some(("shell", rest));
@@ -227,7 +181,7 @@ impl QueryRouter {
             return Vec::new();
         }
 
-        // Shell / Window Walker 独占前缀：只运行对应插件，保留完整 trimmed 由插件自行解析前缀与空输入提示
+        // 只运行命中的本地独占插件，保留原始输入中的前缀与分隔空白。
         let exclusive = self.exclusive_plugin(raw_query, config);
 
         let ctx = QueryContext {
@@ -403,11 +357,11 @@ mod tests {
 
         assert_eq!(
             router.exclusive_plugin(">Get-Process", &cfg),
-            Some(("shell", "Get-Process".to_string()))
+            Some(("shell", "Get-Process"))
         );
         assert_eq!(
             router.exclusive_plugin("W chrome", &cfg),
-            Some(("window_walker", "chrome".to_string()))
+            Some(("window_walker", "chrome"))
         );
         // 普通搜索不应被识别为独占
         assert_eq!(router.exclusive_plugin("word", &cfg), None);
@@ -444,13 +398,72 @@ mod tests {
         let catalog = AppCatalog::from_entries(vec![entry("微信", r"D:\Apps\WeChat.exe")]);
         let frecency = FrecencyStore::default();
 
-        // Shell / Window Walker 独占时不再运行应用插件（当前插件为存根，返回空即可，
-        // 但应用索引中的 “微信” 绝不能出现在独占结果里）
         let shell = router.query_sync(">微信", &cfg, &catalog, &frecency);
-        assert!(shell.iter().all(|r| r.plugin_id != "apps"));
+        assert_eq!(shell.len(), 1);
+        assert_eq!(shell[0].id, "shell:run");
+        assert!(matches!(&shell[0].primary_action,
+            ResultAction::RunShell { command, as_admin: false } if command == "微信"));
 
+        let mut router = router;
+        router.plugins.retain(|p| p.id() != "window_walker");
+        router
+            .plugins
+            .push(Box::new(WindowWalkerPlugin::with_test_window("微信")));
         let walker = router.query_sync("w 微信", &cfg, &catalog, &frecency);
-        assert!(walker.iter().all(|r| r.plugin_id != "apps"));
+        assert_eq!(walker.len(), 1);
+        assert_eq!(walker[0].plugin_id, "window_walker");
+        assert_eq!(
+            walker[0].primary_action,
+            ResultAction::ActivateWindow { hwnd: 42 }
+        );
+        let all_windows = router.query_sync("w ", &cfg, &catalog, &frecency);
+        assert_eq!(all_windows.len(), 1);
+        assert_eq!(all_windows[0].primary_action, walker[0].primary_action);
+    }
+
+    #[test]
+    fn local_exclusive_queries_never_reach_everything() {
+        let router = QueryRouter::new();
+        let mut cfg = AppConfig::default();
+        for raw in [">echo hi", "  > echo hi", "w chrome", "W  微信"] {
+            assert_eq!(
+                router.classify_everything(raw, &cfg),
+                EverythingQueryMode::Disabled
+            );
+        }
+        cfg.everything.prefixes.push(">".into());
+        assert_eq!(
+            router.classify_everything(">echo", &cfg),
+            EverythingQueryMode::Disabled
+        );
+        cfg.plugins.shell_enabled = false;
+        cfg.plugins.window_walker_enabled = false;
+        assert!(matches!(
+            router.classify_everything(">echo", &cfg),
+            EverythingQueryMode::Exclusive { .. }
+        ));
+        assert!(matches!(
+            router.classify_everything("w chrome", &cfg),
+            EverythingQueryMode::GlobalMixed { .. }
+        ));
+    }
+
+    #[test]
+    fn word_shell_prefix_respects_case_and_boundaries() {
+        let router = QueryRouter::new();
+        let mut cfg = AppConfig::default();
+        cfg.plugins.shell_prefix = "run".into();
+        let catalog = AppCatalog::default();
+        let history = FrecencyStore::default();
+        let query = |raw: &str| router.query_sync(raw, &cfg, &catalog, &history);
+        for raw in ["runner", "run", "run.exe"] {
+            assert!(query(raw).iter().all(|r| r.plugin_id != "shell"));
+        }
+        assert_eq!(query("run ")[0].primary_action, ResultAction::Noop);
+        let results = query("  RUN\techo  hi");
+        assert_eq!(results.len(), 1);
+        assert!(matches!(&results[0].primary_action,
+            ResultAction::RunShell { command, .. } if command == "echo  hi"));
     }
 
     #[test]

@@ -190,45 +190,39 @@ mod win {
 ///
 /// - 仅输入前缀（或前缀后全为空白）返回 `Some("")`，表示显示全部窗口
 /// - 前缀后紧跟空白再跟查询词返回 `Some(查询词)`
-/// - 前缀后直接连接其他字符（如 `whatsapp`）不算触发，避免干扰全局搜索
+/// - 字母数字前缀后直接连接其他字符（如 `whatsapp`）不算触发
 fn parse_prefix<'a>(trimmed: &'a str, prefix_cfg: &str) -> Option<&'a str> {
-    let prefix = prefix_cfg.trim();
-    if prefix.is_empty() {
-        return None;
-    }
-    let end = starts_with_prefix_ci(trimmed, prefix)?;
-    let rest = &trimmed[end..];
-    if rest.is_empty() {
+    // 单独输入前缀时也允许在全局结果中列出全部窗口。
+    if crate::core::prefix::strip_prefix_ci(trimmed, prefix_cfg) == Some("") {
         return Some("");
     }
-    let first = rest.chars().next()?;
-    if first.is_whitespace() {
-        Some(rest.trim_start())
-    } else {
-        None
-    }
-}
-
-/// ASCII 大小写不敏感前缀匹配，返回匹配结束的字节位置
-fn starts_with_prefix_ci(input: &str, prefix: &str) -> Option<usize> {
-    let mut iter = input.char_indices();
-    let mut end = 0usize;
-    for p_ch in prefix.chars() {
-        let (idx, ch) = iter.next()?;
-        if ch != p_ch && ch.to_ascii_lowercase() != p_ch.to_ascii_lowercase() {
-            return None;
-        }
-        end = idx + ch.len_utf8();
-    }
-    Some(end)
+    crate::core::prefix::exclusive_prefix(trimmed, prefix_cfg)
 }
 
 /// 打开窗口切换插件（Window Walker：实时枚举顶层窗口，支持中文标题拼音与进程名匹配）
-pub struct WindowWalkerPlugin;
+pub struct WindowWalkerPlugin {
+    #[cfg(test)]
+    test_window: Option<WindowInfo>,
+}
 
 impl WindowWalkerPlugin {
     pub fn new() -> Self {
-        Self
+        Self {
+            #[cfg(test)]
+            test_window: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_window(title: &str) -> Self {
+        Self {
+            test_window: Some(WindowInfo {
+                hwnd: 42,
+                title: title.into(),
+                process_name: String::new(),
+                process_path: String::new(),
+            }),
+        }
     }
 
     /// 对单个窗口执行标题/进程名匹配，返回 `(匹配分, 标题命中下标)`
@@ -328,6 +322,12 @@ impl Plugin for WindowWalkerPlugin {
             return Vec::new();
         }
 
+        #[cfg(test)]
+        let windows = match &self.test_window {
+            Some(window) => vec![window.clone()],
+            None => win::collect_windows(),
+        };
+        #[cfg(not(test))]
         let windows = win::collect_windows();
         if windows.is_empty() {
             return Vec::new();

@@ -33,15 +33,10 @@ impl Plugin for ShellPlugin {
     }
 
     fn query(&self, ctx: &QueryContext<'_>) -> Vec<SearchResult> {
-        let prefix = ctx.config.plugins.shell_prefix.as_str();
-        if prefix.is_empty() {
-            return Vec::new();
-        }
-        let trimmed = ctx.trimmed.trim();
-        let Some(rest) = trimmed.strip_prefix(prefix) else {
+        let prefix = ctx.config.plugins.shell_prefix.trim();
+        let Some(command) = crate::core::prefix::exclusive_prefix(ctx.raw, prefix) else {
             return Vec::new();
         };
-        let command = rest.trim();
 
         // 仅输入前缀：返回引导提示项
         if command.is_empty() {
@@ -73,7 +68,7 @@ impl Plugin for ShellPlugin {
         };
 
         vec![SearchResult {
-            id: format!("shell:{}", command),
+            id: "shell:run".to_string(),
             plugin_id: "shell",
             title: format!("运行：{}", command),
             subtitle: "在 PowerShell 中执行命令（Ctrl+Shift+Enter 以管理员身份运行）".to_string(),
