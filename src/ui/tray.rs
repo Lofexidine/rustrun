@@ -149,3 +149,24 @@ impl Drop for TrayIcon {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_tip_uses_updated_hotkey_and_clears_old_tail() {
+        let mut data = NOTIFYICONDATAW::default();
+        TrayIcon::fill_tip(&mut data, "Ctrl+Shift+F12");
+        let first = String::from_utf16_lossy(&data.szTip);
+        assert!(first.starts_with("RustRun Ctrl+Shift+F12 - "));
+        TrayIcon::fill_tip(&mut data, "Win+R");
+        let end = data.szTip.iter().position(|&unit| unit == 0).unwrap();
+        let second = String::from_utf16_lossy(&data.szTip[..end]);
+        assert_eq!(
+            second,
+            format!("RustRun Win+R - {}", crate::version::VERSION)
+        );
+        assert!(data.szTip[end..].iter().all(|&unit| unit == 0));
+    }
+}

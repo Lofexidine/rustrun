@@ -118,13 +118,18 @@ fn watch_git_refs(manifest_dir: &Path) {
             if path.exists() {
                 println!("cargo:rerun-if-changed={}", path.display());
             } else if name != "packed-refs" {
-                // A shallow clone or packed branch may lack loose refs initially.
-                if let Some(parent) = path.parent().filter(|p| p.exists()) {
+                // A packed branch such as feat/name may lack intermediate directories.
+                // Watch the nearest existing ancestor so creating a loose ref reruns us.
+                if let Some(parent) = existing_ref_parent(&path) {
                     println!("cargo:rerun-if-changed={}", parent.display());
                 }
             }
         }
     }
+}
+
+fn existing_ref_parent(path: &Path) -> Option<&Path> {
+    path.ancestors().skip(1).find(|parent| parent.is_dir())
 }
 
 fn resolve_version(manifest_dir: &Path) -> String {
@@ -428,6 +433,15 @@ fn compile_rc_with_windres(rc_path: &Path, out_dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_nested_ref_watches_existing_ancestor() {
+        let root = env::current_dir().unwrap();
+        let missing = root.join(format!("rustrun-test-missing-ref-{}", std::process::id()));
+        assert!(!missing.exists());
+        let nested = missing.join("refs/heads/feat/test");
+        assert_eq!(existing_ref_parent(&nested), Some(root.as_path()));
+    }
 
     #[test]
     fn version_priority_and_hash_fallback() {
