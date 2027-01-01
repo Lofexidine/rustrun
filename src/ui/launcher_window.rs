@@ -693,6 +693,9 @@ impl App {
             return Err(e);
         }
         self.cfg = c;
+        if change {
+            self.tray.update_hotkey(&self.cfg.general.hotkey);
+        }
         self.theme();
         self.refresh();
         Ok(())
@@ -797,8 +800,10 @@ impl App {
             TRAY => match l.0 as u32 {
                 WM_LBUTTONUP => self.show(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
-                    self.tray
-                        .show_context_menu(autostart::is_autostart_enabled());
+                    self.tray.show_context_menu(
+                        autostart::is_autostart_enabled(),
+                        &self.cfg.general.hotkey,
+                    );
                     self.events();
                 }
                 _ => {}
@@ -894,7 +899,7 @@ unsafe fn init(h: HWND, cfg: AppConfig, paths: AppPaths) -> Result<App, String> 
         taskbar: RegisterWindowMessageW(w!("TaskbarCreated")),
         palette: theme::resolve_palette(&cfg.general.theme),
         renderer: LauncherRenderer::new(h.0 as _)?,
-        tray: TrayIcon::create(h.0 as _, TRAY)?,
+        tray: TrayIcon::create(h.0 as _, TRAY, &cfg.general.hotkey)?,
         catalog: AppCatalog::load_cache(&paths),
         router: QueryRouter::new(),
         frecency: FrecencyStore::load(&paths.frecency_file),

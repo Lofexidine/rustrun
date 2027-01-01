@@ -176,7 +176,17 @@ impl Dialog {
             }};
         }
         let g = &c.general;
-        label!(0, &format!("版本 {}", crate::version::VERSION), 316);
+        control(
+            0,
+            0,
+            w!("STATIC"),
+            &format!("版本 {}", crate::version::VERSION),
+            0,
+            32,
+            319,
+            516,
+            48,
+        )?;
         label!(0, "唤起热键", 76);
         let key = control(
             0,

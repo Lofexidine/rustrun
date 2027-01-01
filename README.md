@@ -53,7 +53,7 @@ cargo test --release --locked search_baseline -- --ignored --nocapture
 
 产物位于 `target\release\rustrun.exe`。
 
-构建时会通过 `git describe --tags --always --dirty` 读取当前 tag 作为版本号，写入 exe 的 `VERSIONINFO` 资源，并显示在托盘提示、托盘菜单与设置窗口标题中；也可用环境变量 `RUST_RUN_VERSION_OVERRIDE` 手动指定版本。
+构建时会通过 `git describe --tags --match v[0-9]*` 读取当前 tag 作为版本号，写入 exe 的 `VERSIONINFO` 资源，并显示在托盘提示、托盘菜单与设置窗口标题中；也可用环境变量 `RUST_RUN_VERSION_OVERRIDE` 手动指定版本。无匹配 tag 时使用 package 版本与提交哈希；不包含工作区 dirty 标记，避免增量编译时版本失效。
 
 ## License
 

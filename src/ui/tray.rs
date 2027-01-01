@@ -61,7 +61,7 @@ pub struct TrayIcon {
     data: NOTIFYICONDATAW,
 }
 impl TrayIcon {
-    pub fn create(hwnd: isize, callback_msg: u32) -> Result<Self, String> {
+    pub fn create(hwnd: isize, callback_msg: u32, hotkey: &str) -> Result<Self, String> {
         unsafe {
             let mut data = NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as _,
@@ -72,14 +72,25 @@ impl TrayIcon {
                 hIcon: lightning().map_err(|e| e.to_string())?,
                 ..Default::default()
             };
-            let tip: Vec<u16> = format!("RustRun {} - Alt+Space", crate::version::VERSION)
-                .encode_utf16()
-                .take(data.szTip.len() - 1)
-                .collect();
-            data.szTip[..tip.len()].copy_from_slice(&tip);
+            Self::fill_tip(&mut data, hotkey);
             let tray = Self { data };
             tray.restore()?;
             Ok(tray)
+        }
+    }
+    fn fill_tip(data: &mut NOTIFYICONDATAW, hotkey: &str) {
+        data.szTip.fill(0);
+        let tip = format!("RustRun {hotkey} - {}", crate::version::VERSION);
+        let capacity = data.szTip.len() - 1;
+        for (slot, unit) in data.szTip.iter_mut().take(capacity).zip(tip.encode_utf16()) {
+            *slot = unit;
+        }
+    }
+    pub fn update_hotkey(&mut self, hotkey: &str) {
+        Self::fill_tip(&mut self.data, hotkey);
+        // Keep the new tip even if Explorer is restarting; restore() reuses it.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.data);
         }
     }
     pub(super) fn restore(&self) -> Result<(), String> {
@@ -89,10 +100,10 @@ impl TrayIcon {
                 .map_err(|e| e.to_string())
         }
     }
-    pub fn show_context_menu(&self, autostart_checked: bool) {
+    pub fn show_context_menu(&self, autostart_checked: bool, hotkey: &str) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let open_label = format!("打开 RustRun {} (Alt+Space)", crate::version::VERSION);
+            let open_label = format!("打开 RustRun {} ({hotkey})", crate::version::VERSION);
             for (id, title) in [
                 (IDM_TRAY_OPEN, open_label.as_str()),
                 (IDM_TRAY_SETTINGS, "设置..."),

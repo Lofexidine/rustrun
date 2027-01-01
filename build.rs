@@ -13,19 +13,16 @@ const CODEPAGE_UNICODE: u16 = 0x04B0;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/app.manifest");
-    println!("cargo:rerun-if-env-changed=RUST_RUN_VERSION_OVERRIDE");
-    for path in [
-        ".git/HEAD",
-        ".git/index",
-        ".git/packed-refs",
-        ".git/refs/tags",
+    for name in [
+        "RUST_RUN_VERSION_OVERRIDE",
+        "GITHUB_REF_TYPE",
+        "GITHUB_REF_NAME",
     ] {
-        if Path::new(path).exists() {
-            println!("cargo:rerun-if-changed={}", path);
-        }
+        println!("cargo:rerun-if-env-changed={name}");
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    watch_git_refs(&manifest_dir);
     let version = resolve_version(&manifest_dir);
     // 供 Rust 代码通过 env!("RUST_RUN_VERSION") 读取
     println!("cargo:rustc-env=RUST_RUN_VERSION={}", version);
@@ -37,7 +34,6 @@ fn main() {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let manifest_path = manifest_dir.join("assets").join("app.manifest");
 
     // 直接生成二进制 .res（不依赖 rc.exe），既可用于 MSVC，也可经 cvtres 转成 COFF 供 GNU ld 使用
@@ -105,48 +101,74 @@ fn main() {
     }
 }
 
-/// 版本来源优先级：
-/// 1. `RUST_RUN_VERSION_OVERRIDE`（手动覆盖，例如离线打包）
-/// 2. `git describe --tags --always --dirty --match 'v[0-9]*'`（正常的 tag 构建）
-/// 3. CI 中的 tag 环境变量
-/// 4. `Cargo.toml` 中的 package.version
-fn resolve_version(manifest_dir: &Path) -> String {
-    if let Ok(value) = env::var("RUST_RUN_VERSION_OVERRIDE") {
-        let value = value.trim();
-        if !value.is_empty() {
-            return value.to_string();
-        }
+/// Track the actual Git paths (including linked worktrees). We deliberately omit
+/// --dirty: changes to tracked source files no longer require a build-script rerun.
+fn watch_git_refs(manifest_dir: &Path) {
+    let head_ref = git_output(manifest_dir, &["symbolic-ref", "-q", "HEAD"]);
+    let mut refs = vec!["HEAD", "packed-refs", "refs/tags"];
+    if let Some(ref root) = head_ref {
+        refs.push(root);
     }
-
-    if let Some(described) = git_describe(manifest_dir) {
-        let first = described.chars().next().unwrap_or_default();
-        if first == 'v' || first == 'V' || described.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            return if let Some(rest) = described.strip_prefix('V') {
-                format!("v{}", rest)
-            } else if described.starts_with(|c: char| c.is_ascii_digit()) {
-                format!("v{}", described)
-            } else {
-                described
-            };
-        }
-        // 仓库里还没有版本 tag 时 git describe 会返回短 commit 哈希
-        return format!(
-            "v{}+git.{}",
-            package_version(),
-            described.trim_start_matches('g')
-        );
-    }
-
-    if env::var("GITHUB_REF_TYPE").ok().as_deref() == Some("tag") {
-        if let Ok(name) = env::var("GITHUB_REF_NAME") {
-            let name = name.trim();
-            if !name.is_empty() {
-                return name.to_string();
+    for name in refs {
+        if let Some(path) = git_output(
+            manifest_dir,
+            &["rev-parse", "--path-format=absolute", "--git-path", name],
+        ) {
+            let path = PathBuf::from(path);
+            if path.exists() {
+                println!("cargo:rerun-if-changed={}", path.display());
+            } else if name != "packed-refs" {
+                // A shallow clone or packed branch may lack loose refs initially.
+                if let Some(parent) = path.parent().filter(|p| p.exists()) {
+                    println!("cargo:rerun-if-changed={}", parent.display());
+                }
             }
         }
     }
+}
 
-    format!("v{}", package_version())
+fn resolve_version(manifest_dir: &Path) -> String {
+    let override_version = env::var("RUST_RUN_VERSION_OVERRIDE").ok();
+    let ci_tag = if env::var("GITHUB_REF_TYPE").ok().as_deref() == Some("tag") {
+        env::var("GITHUB_REF_NAME").ok()
+    } else {
+        None
+    };
+    let tag = git_output(manifest_dir, &["describe", "--tags", "--match", "v[0-9]*"]);
+    let hash = git_output(manifest_dir, &["rev-parse", "--short", "HEAD"]);
+    let version = choose_version(
+        override_version.as_deref(),
+        tag.as_deref(),
+        ci_tag.as_deref(),
+        hash.as_deref(),
+        &package_version(),
+    );
+    assert!(
+        !version.chars().any(char::is_control),
+        "version must not contain control characters"
+    );
+    version
+}
+
+fn choose_version(
+    override_version: Option<&str>,
+    tag: Option<&str>,
+    ci_tag: Option<&str>,
+    hash: Option<&str>,
+    package: &str,
+) -> String {
+    if let Some(value) = [override_version, tag, ci_tag]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+    {
+        return value.to_owned();
+    }
+    match hash {
+        Some(hash) => format!("v{package}+git.{hash}"),
+        None => format!("v{package}"),
+    }
 }
 
 fn package_version() -> String {
@@ -156,18 +178,11 @@ fn package_version() -> String {
         .unwrap_or_else(|| "0.0.0".to_string())
 }
 
-fn git_describe(manifest_dir: &Path) -> Option<String> {
+fn git_output(manifest_dir: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(manifest_dir)
-        .args([
-            "describe",
-            "--tags",
-            "--always",
-            "--dirty",
-            "--match",
-            "v[0-9]*",
-        ])
+        .args(args)
         .output()
         .ok()?;
     if !output.status.success() {
@@ -175,11 +190,7 @@ fn git_describe(manifest_dir: &Path) -> Option<String> {
     }
     let text = String::from_utf8(output.stdout).ok()?;
     let text = text.trim();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text.to_string())
-    }
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// 从 `v0.2.0`、`v0.2.0-dirty`、`v0.2.0-3-gabc1234` 中提取 4 段数字版本。
@@ -216,13 +227,7 @@ fn pad4(bytes: &mut Vec<u8>) {
 }
 
 /// 构造一个 VS_VERSIONINFO 风格的数据块（WCHAR 对齐到 DWORD）。
-fn version_block(
-    key: &str,
-    w_type: u16,
-    value_len: u16,
-    value: &[u8],
-    children: &[u8],
-) -> Vec<u8> {
+fn version_block(key: &str, w_type: u16, value_len: u16, value: &[u8], children: &[u8]) -> Vec<u8> {
     let mut block = Vec::new();
     block.extend_from_slice(&0u16.to_le_bytes()); // wLength 占位
     block.extend_from_slice(&value_len.to_le_bytes());
@@ -239,7 +244,7 @@ fn version_block(
 
 fn string_block(name: &str, value: &str) -> Vec<u8> {
     let value_bytes = utf16z(value);
-    version_block(name, 1, value_bytes.len() as u16, &value_bytes, &[])
+    version_block(name, 1, (value_bytes.len() / 2) as u16, &value_bytes, &[])
 }
 
 fn translation_block() -> Vec<u8> {
@@ -261,19 +266,19 @@ fn build_version_blob(version: &str, numbers: [u16; 4]) -> Vec<u8> {
     let version_ms = ((major as u32) << 16) | minor as u32;
     let version_ls = ((patch as u32) << 16) | build as u32;
     let fixed: [u32; 13] = [
-        0xFEEF04BD, // dwSignature
+        0xFEEF04BD,  // dwSignature
         0x0001_0000, // dwStrucVersion
-        version_ms, // dwFileVersionMS
-        version_ls, // dwFileVersionLS
-        version_ms, // dwProductVersionMS
-        version_ls, // dwProductVersionLS
-        0x3F,       // dwFileFlagsMask
-        0,          // dwFileFlags
+        version_ms,  // dwFileVersionMS
+        version_ls,  // dwFileVersionLS
+        version_ms,  // dwProductVersionMS
+        version_ls,  // dwProductVersionLS
+        0x3F,        // dwFileFlagsMask
+        0,           // dwFileFlags
         0x0004_0004, // VOS_NT_WINDOWS32
-        1,          // VFT_APP
-        0,          // dwFileSubtype
-        0,          // dwFileDateMS
-        0,          // dwFileDateLS
+        1,           // VFT_APP
+        0,           // dwFileSubtype
+        0,           // dwFileDateMS
+        0,           // dwFileDateLS
     ];
     let mut fixed_bytes = Vec::with_capacity(52);
     for word in fixed {
@@ -417,5 +422,65 @@ fn compile_rc_with_windres(rc_path: &Path, out_dir: &Path) -> Option<PathBuf> {
         Some(obj_path)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_priority_and_hash_fallback() {
+        let package = "0.2.1";
+        assert_eq!(
+            choose_version(
+                Some("v1.2.3"),
+                Some("v0.2.0"),
+                Some("v0.1.0"),
+                Some("0473e60"),
+                package
+            ),
+            "v1.2.3"
+        );
+        assert_eq!(
+            choose_version(
+                None,
+                Some("v0.2.0-1-g0473e60"),
+                None,
+                Some("0473e60"),
+                package
+            ),
+            "v0.2.0-1-g0473e60"
+        );
+        assert_eq!(
+            choose_version(None, None, Some("v0.2.1"), Some("0473e60"), package),
+            "v0.2.1"
+        );
+        for hash in ["0473e60", "abc1234"] {
+            let version = choose_version(None, None, None, Some(hash), package);
+            assert_eq!(version, format!("v0.2.1+git.{hash}"));
+            assert_eq!(parse_version_numbers(&version), [0, 2, 1, 0]);
+        }
+        assert_eq!(
+            choose_version(Some(" "), None, None, None, package),
+            "v0.2.1"
+        );
+    }
+
+    #[test]
+    fn version_numbers_and_string_word_lengths() {
+        assert_eq!(parse_version_numbers("v1.2.3-4-gabc"), [1, 2, 3, 0]);
+        assert_eq!(parse_version_numbers("v1.2.3.4"), [1, 2, 3, 4]);
+        for value in ["RustRun", "v0.2.1", "版本😀"] {
+            let block = string_block("FileVersion", value);
+            let word = |offset| u16::from_le_bytes([block[offset], block[offset + 1]]) as usize;
+            assert_eq!(word(0), block.len());
+            assert_eq!(word(2), value.encode_utf16().count() + 1);
+            assert_eq!(word(4), 1);
+            let offset = (6 + utf16z("FileVersion").len() + 3) & !3;
+            assert_eq!(&block[offset..offset + word(2) * 2], &utf16z(value));
+        }
+        let blob = build_version_blob("v1.2.3", [1, 2, 3, 0]);
+        assert_eq!(u16::from_le_bytes([blob[2], blob[3]]), 52);
     }
 }

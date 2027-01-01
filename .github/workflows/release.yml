@@ -23,8 +23,33 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout repository
+      - name: Validate release tag
+        shell: pwsh
+        env:
+          REQUESTED_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          $tag = $env:REQUESTED_TAG
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: $tag"
+          }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RUST_RUN_VERSION_OVERRIDE=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Checkout repository at release tag
         uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+
+      - name: Verify tag matches checkout
+        shell: pwsh
+        run: |
+          $tagCommit = git rev-parse --verify "refs/tags/$env:RELEASE_TAG^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "Release tag must already exist" }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $tagCommit) {
+            throw "Release tag and checkout do not match"
+          }
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -43,8 +68,12 @@ jobs:
       - name: Package portable archive and checksums
         shell: pwsh
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $tag = $env:RELEASE_TAG
           $exe = "target\x86_64-pc-windows-msvc\release\rustrun.exe"
+          $info = (Get-Item -LiteralPath $exe).VersionInfo
+          if ($info.FileVersion -cne $tag -or $info.ProductVersion -cne $tag) {
+            throw "Embedded executable version does not match $tag"
+          }
           New-Item -ItemType Directory -Force -Path dist\portable | Out-Null
 
           # 1. 单文件直接产物
@@ -68,7 +97,6 @@ jobs:
           }
           $hashes | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
 
-          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
           "PORTABLE_ZIP=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Create GitHub Release
