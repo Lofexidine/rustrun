@@ -43,11 +43,93 @@ pub fn scan_standard_sources() -> Vec<AppEntry> {
     #[cfg(windows)]
     entries.extend(scan_registry_app_paths());
 
-    // 6. UWP / MSIX 应用（shell:AppsFolder）
+    // 6. 非系统 PATH 目录顶层可执行程序（例如 PowerShell 7 的 pwsh.exe 等）
+    scan_user_path_dirs(&mut entries);
+
+    // 7. UWP / MSIX 应用（shell:AppsFolder）
     #[cfg(windows)]
     entries.extend(scan_uwp_apps());
 
     entries
+}
+
+/// 扫描 PATH 环境变量中非 Windows 系统目录的顶层 `.exe`（如 `pwsh.exe`）
+fn scan_user_path_dirs(out: &mut Vec<AppEntry>) {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return;
+    };
+    let empty_excludes: Vec<String> = Vec::new();
+    let mut seen_dirs = std::collections::HashSet::new();
+
+    for dir in std::env::split_paths(&path_var) {
+        if !dir.is_dir() {
+            continue;
+        }
+        let lower = dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        if !seen_dirs.insert(lower.clone()) {
+            continue;
+        }
+        // 跳过 Windows 系统核心目录与常见开发依赖目录，避免海量底层命令淹没搜索结果
+        if lower.starts_with(r"c:\windows")
+            || lower.contains(r"\windows\system32")
+            || lower.contains(r"\windows\syswow64")
+            || lower.contains(r"\node_modules\")
+            || lower.contains(r"\.git\")
+        {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if !path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                continue;
+            }
+            if is_noisy_executable(&path, &empty_excludes) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let pe = read_pe_metadata(&path);
+            let mut aliases = vec![stem.to_string()];
+            if let Some(prod) = &pe.product_name {
+                if !prod.eq_ignore_ascii_case(stem) {
+                    aliases.push(prod.clone());
+                }
+            }
+            if let Some(desc) = &pe.file_description {
+                if !desc.eq_ignore_ascii_case(stem)
+                    && !aliases.iter().any(|a| a.eq_ignore_ascii_case(desc))
+                {
+                    aliases.push(desc.clone());
+                }
+            }
+            out.push(AppEntry {
+                name: stem.to_string(),
+                target_path: path.to_string_lossy().to_string(),
+                lnk_path: None,
+                args: None,
+                working_dir: path.parent().map(|d| d.to_string_lossy().to_string()),
+                uwp_aumid: None,
+                description: pe
+                    .file_description
+                    .or(pe.product_name)
+                    .unwrap_or_else(|| AppSource::AppPaths.label().to_string()),
+                aliases,
+                source: AppSource::AppPaths,
+                base_priority: 280,
+            });
+        }
+    }
 }
 
 fn scan_shortcuts_dir(dir: &Path, source: AppSource, base_priority: i32, out: &mut Vec<AppEntry>) {

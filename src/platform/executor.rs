@@ -144,12 +144,22 @@ pub fn execute_action(action: &ResultAction) -> Result<(), String> {
         ),
         CopyText { text } => copy_to_clipboard(text),
         OpenUrl { url } | OpenSettingsUri { uri: url } => launch(url, None, None, false),
-        RunShell { command, as_admin } => launch(
-            "powershell.exe",
-            Some(&format!("-NoExit -Command {command}")),
-            None,
-            *as_admin,
-        ),
+        RunShell { command, as_admin } => {
+            let shell = if std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).any(|dir| dir.join("pwsh.exe").is_file()))
+                .unwrap_or(false)
+            {
+                "pwsh.exe"
+            } else {
+                "powershell.exe"
+            };
+            launch(
+                shell,
+                Some(&format!("-NoExit -Command {command}")),
+                None,
+                *as_admin,
+            )
+        }
         ActivateWindow { hwnd } => activate(HWND(*hwnd as _)),
         CloseWindow { hwnd } => unsafe {
             let window = HWND(*hwnd as _);
