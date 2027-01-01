@@ -348,7 +348,7 @@ fn scan_registry_app_paths() -> Vec<AppEntry> {
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         unsafe {
             let mut hkey = HKEY::default();
-            if RegOpenKeyExW(root, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
+            if RegOpenKeyExW(root, PCWSTR(subkey.as_ptr()), None, KEY_READ, &mut hkey).is_err() {
                 continue;
             }
             let mut idx = 0u32;
@@ -358,10 +358,10 @@ fn scan_registry_app_paths() -> Vec<AppEntry> {
                 let res = RegEnumKeyExW(
                     hkey,
                     idx,
-                    windows::core::PWSTR(name_buf.as_mut_ptr()),
+                    Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
                     &mut name_len,
                     None,
-                    windows::core::PWSTR::null(),
+                    None,
                     None,
                     None,
                 );
@@ -376,7 +376,7 @@ fn scan_registry_app_paths() -> Vec<AppEntry> {
                 if RegOpenKeyExW(
                     hkey,
                     PCWSTR(sub_wide.as_mut_ptr()),
-                    0,
+                    None,
                     KEY_READ,
                     &mut sub_hkey,
                 )
@@ -448,7 +448,8 @@ fn scan_registry_app_paths() -> Vec<AppEntry> {
 #[cfg(windows)]
 fn scan_uwp_apps() -> Vec<AppEntry> {
     use windows::core::{Interface, GUID};
-    use windows::Win32::UI::Shell::PropertiesSystem::{GPS_DEFAULT, PROPERTYKEY};
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::UI::Shell::PropertiesSystem::GPS_DEFAULT;
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
         SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY,
@@ -518,7 +519,7 @@ fn scan_uwp_apps() -> Vec<AppEntry> {
 #[cfg(windows)]
 unsafe fn read_prop_string(
     store: &windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore,
-    key: &windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY,
+    key: &windows::Win32::Foundation::PROPERTYKEY,
 ) -> Option<String> {
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 

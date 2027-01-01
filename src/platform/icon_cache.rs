@@ -67,7 +67,7 @@ impl Drop for IconSurface {
                 let _ = DeleteDC(self.dc);
             }
             if !self.bitmap.is_invalid() {
-                let _ = DeleteObject(self.bitmap);
+                let _ = DeleteObject(self.bitmap.into());
             }
             if !self.screen.is_invalid() {
                 ReleaseDC(None, self.screen);
@@ -127,16 +127,16 @@ pub fn extract_icon_bgra(path: &str, size: u32) -> Option<IconBitmapData> {
         if s.screen.is_invalid() {
             return None;
         }
-        s.dc = CreateCompatibleDC(s.screen);
+        s.dc = CreateCompatibleDC(Some(s.screen));
         if s.dc.is_invalid() {
             return None;
         }
         let mut bits = std::ptr::null_mut();
-        s.bitmap = CreateDIBSection(s.dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        s.bitmap = CreateDIBSection(Some(s.dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
         if bits.is_null() {
             return None;
         }
-        s.previous = SelectObject(s.dc, s.bitmap);
+        s.previous = SelectObject(s.dc, s.bitmap.into());
         if s.previous.is_invalid() {
             return None;
         }

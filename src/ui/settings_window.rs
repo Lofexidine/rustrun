@@ -23,13 +23,13 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         }
         _ => return DefWindowProcW(h, m, w, l),
     };
-    let _ = PostMessageW(h, msg.0, msg.1, LPARAM(0));
+    let _ = PostMessageW(Some(h), msg.0, msg.1, LPARAM(0));
     LRESULT(0)
 }
 unsafe fn folder(owner: HWND) -> windows::core::Result<String> {
     let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
     dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
-    dialog.Show(owner)?;
+    dialog.Show(Some(owner))?;
     let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
     let result = path.to_string();
     CoTaskMemFree(Some(path.0.cast()));
@@ -48,7 +48,7 @@ fn csv(s: String) -> Vec<String> {
         .collect()
 }
 unsafe fn send(h: HWND, m: u32, n: usize, l: isize) -> isize {
-    SendMessageW(h, m, WPARAM(n), LPARAM(l)).0
+    SendMessageW(h, m, Some(WPARAM(n)), Some(LPARAM(l))).0
 }
 unsafe fn add(h: HWND, m: u32, s: &str) {
     send(h, m, 0, HSTRING::from(s).as_ptr() as _);
@@ -63,7 +63,7 @@ impl Drop for Dialog {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyWindow(self.h);
-            let _ = DeleteObject(self.font);
+            let _ = DeleteObject(self.font.into());
         }
     }
 }
@@ -96,8 +96,8 @@ impl Dialog {
                 px(y),
                 px(width),
                 px(height),
-                h,
-                HMENU(id as _),
+                Some(h),
+                Some(HMENU(id as _)),
                 None,
                 None,
             )
@@ -301,11 +301,11 @@ impl Dialog {
         button!(4, 2, "取消", 474, 460, 104);
         let checked = |b| send(b, BM_GETCHECK, 0, 0) == 1;
         let warn = |s: &str| {
-            MessageBoxW(h, &HSTRING::from(s), w!("RustRun"), MB_ICONWARNING);
+            MessageBoxW(Some(h), &HSTRING::from(s), w!("RustRun"), MB_ICONWARNING);
         };
         let _ = ShowWindow(h, SW_SHOW);
         let _ = SetForegroundWindow(h);
-        let _ = SetFocus(tab);
+        let _ = SetFocus(Some(tab));
         // 局部消息循环也分发主窗口的后台通知，不跨回调借用配置。
         loop {
             let mut msg = MSG::default();
@@ -448,10 +448,10 @@ pub(super) unsafe fn font(size: i32) -> HFONT {
         0,
         0,
         0,
-        DEFAULT_CHARSET.0 as _,
-        0,
-        0,
-        CLEARTYPE_QUALITY.0 as _,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
         0,
         w!("Microsoft YaHei UI"),
     )
@@ -492,9 +492,9 @@ pub fn show_settings_dialog(
             CW_USEDEFAULT,
             600,
             550,
-            owner,
+            Some(owner),
             None,
-            module,
+            Some(module),
             None,
         )
         .ok()?;
@@ -553,7 +553,7 @@ mod tests {
                 let h = GetActiveWindow();
                 if value(h) == "RustRun 设置" {
                     let _ = KillTimer(None, id);
-                    let _ = PostMessageW(h, WM_COMMAND, WPARAM(1), LPARAM(0));
+                    let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(1), LPARAM(0));
                 }
             }
             let owner = CreateWindowExW(

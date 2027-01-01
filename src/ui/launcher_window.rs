@@ -75,8 +75,12 @@ impl Workers {
         let notify = move |event| {
             if tx.send(event).is_ok() {
                 unsafe {
-                    let _ =
-                        PostMessageW(HWND(hwnd as _), WM_APP_WORKER_EVENT, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as _)),
+                        WM_APP_WORKER_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
             }
         };
@@ -188,7 +192,7 @@ fn rgb(c: [f32; 4]) -> COLORREF {
     )
 }
 unsafe fn post(h: HWND, msg: u32, key: usize) {
-    let _ = PostMessageW(h, msg, WPARAM(key), LPARAM(0));
+    let _ = PostMessageW(Some(h), msg, WPARAM(key), LPARAM(0));
 }
 unsafe extern "system" fn edit_proc(
     h: HWND,
@@ -218,8 +222,8 @@ unsafe extern "system" fn edit_proc(
                     SendMessageW(
                         h,
                         EM_GETSEL,
-                        WPARAM(&mut start as *mut _ as _),
-                        LPARAM(&mut end as *mut _ as _),
+                        Some(WPARAM(&mut start as *mut _ as _)),
+                        Some(LPARAM(&mut end as *mut _ as _)),
                     );
                     if start == end {
                         Some(4)
@@ -238,7 +242,7 @@ unsafe extern "system" fn edit_proc(
             }
         }
         WM_MOUSEWHEEL => {
-            let _ = PostMessageW(HWND(parent as _), m, w, l);
+            let _ = PostMessageW(Some(HWND(parent as _)), m, w, l);
             return LRESULT(0);
         }
         WM_CHAR if !IME.get() && matches!(w.0, 9 | 10 | 13 | 15 | 23 | 27) => return LRESULT(0),
@@ -280,14 +284,14 @@ fn register(h: HWND, s: &str) -> Result<(), String> {
         return hotkey::register_global_hotkey(h.0 as _, HOT, spec);
     }
     if s.eq_ignore_ascii_case("Alt+Space") {
-        return unsafe { RegisterHotKey(h, HOT, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as _) }
+        return unsafe { RegisterHotKey(Some(h), HOT, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as _) }
             .map_err(|e| e.to_string());
     }
     Err(format!("无法识别热键 {s}"))
 }
 unsafe fn unregister(h: HWND) {
     hotkey::unregister_global_hotkey(h.0 as _, HOT);
-    let _ = UnregisterHotKey(h, HOT);
+    let _ = UnregisterHotKey(Some(h), HOT);
 }
 fn needs_confirmation(
     res: &SearchResult,
@@ -305,12 +309,12 @@ impl App {
             rgb(input_color(&self.palette)),
         ));
         theme::apply_window_backdrop(self.h.0 as _, self.palette.dark);
-        let _ = InvalidateRect(self.edit, None, true);
+        let _ = InvalidateRect(Some(self.edit), None, true);
         self.redraw();
     }
     fn redraw(&self) {
         unsafe {
-            let _ = InvalidateRect(self.h, None, false);
+            let _ = InvalidateRect(Some(self.h), None, false);
         }
     }
     fn px(&self, n: f32) -> i32 {
@@ -324,7 +328,7 @@ impl App {
         let y = (r.top + (r.bottom - r.top) / 5)
             .min(r.bottom - ht)
             .max(r.top);
-        let _ = SetWindowPos(self.h, HWND_TOPMOST, x, y, width, ht, SWP_NOACTIVATE);
+        let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), x, y, width, ht, SWP_NOACTIVATE);
         let _ = SetWindowPos(
             self.edit,
             None,
@@ -343,8 +347,8 @@ impl App {
             self.px(RADIUS * 2.),
             self.px(RADIUS * 2.),
         );
-        if SetWindowRgn(self.h, region, true) == 0 {
-            let _ = DeleteObject(region);
+        if SetWindowRgn(self.h, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
         }
         self.redraw();
     }
@@ -362,16 +366,21 @@ impl App {
         self.layout();
         self.scale = GetDpiForWindow(self.h) as f32 / 96.;
         let old = std::mem::replace(&mut self.font, font((22. * self.scale).round() as _));
-        SendMessageW(self.edit, WM_SETFONT, WPARAM(self.font.0 as _), LPARAM(1));
+        SendMessageW(
+            self.edit,
+            WM_SETFONT,
+            Some(WPARAM(self.font.0 as _)),
+            Some(LPARAM(1)),
+        );
         if !old.is_invalid() {
-            let _ = DeleteObject(old);
+            let _ = DeleteObject(old.into());
         }
         self.visible = true;
         self.theme();
         self.layout();
         let _ = ShowWindow(self.h, SW_SHOW);
         let _ = SetForegroundWindow(self.h);
-        let _ = SetFocus(self.edit);
+        let _ = SetFocus(Some(self.edit));
     }
     unsafe fn hide(&mut self) {
         if !self.visible {
@@ -573,7 +582,12 @@ impl App {
             if SetWindowTextW(self.edit, &HSTRING::from(text)).is_ok() {
                 self.frecency.record_use(&res.id);
                 let len = GetWindowTextLengthW(self.edit);
-                SendMessageW(self.edit, EM_SETSEL, WPARAM(len as _), LPARAM(len as _));
+                SendMessageW(
+                    self.edit,
+                    EM_SETSEL,
+                    Some(WPARAM(len as _)),
+                    Some(LPARAM(len as _)),
+                );
             }
             return;
         }
@@ -582,7 +596,7 @@ impl App {
                 self.frecency.record_use(&res.id);
                 if matches!(action, ResultAction::CloseWindow { .. }) {
                     self.refresh();
-                    let _ = SetTimer(self.h, 1, 180, None);
+                    let _ = SetTimer(Some(self.h), 1, 180, None);
                 } else {
                     self.hide();
                 }
@@ -682,7 +696,7 @@ impl App {
                 }
                 if self.visible {
                     let _ = SetForegroundWindow(self.h);
-                    let _ = SetFocus(self.edit);
+                    let _ = SetFocus(Some(self.edit));
                 }
             }
             IDM_TRAY_REBUILD_INDEX => self.rebuild(),
@@ -719,7 +733,7 @@ impl App {
             WM_ACTIVATE if w.0 & 65535 == WA_INACTIVE as usize => self.hide(),
             WM_CLOSE => self.hide(),
             WM_TIMER if w.0 == 1 => {
-                let _ = KillTimer(self.h, 1);
+                let _ = KillTimer(Some(self.h), 1);
                 self.refresh();
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED => self.theme(),
@@ -753,7 +767,7 @@ impl App {
                 } else if let Some(i) = hit {
                     self.click(i, m == WM_RBUTTONUP);
                 } else {
-                    let _ = SetFocus(self.edit);
+                    let _ = SetFocus(Some(self.edit));
                 }
             }
             TRAY => match l.0 as u32 {
@@ -767,7 +781,12 @@ impl App {
             },
             WM_COMMAND => {
                 if let Err(e) = self.command(w.0 as u32) {
-                    MessageBoxW(self.h, &HSTRING::from(e), w!("RustRun"), MB_ICONWARNING);
+                    MessageBoxW(
+                        Some(self.h),
+                        &HSTRING::from(e),
+                        w!("RustRun"),
+                        MB_ICONWARNING,
+                    );
                 }
                 self.events();
                 self.redraw();
@@ -825,8 +844,8 @@ unsafe fn init(h: HWND, cfg: AppConfig, paths: AppPaths) -> Result<App, String> 
         0,
         1,
         1,
-        h,
-        HMENU(EDIT_ID as _),
+        Some(h),
+        Some(HMENU(EDIT_ID as _)),
         None,
         None,
     )
@@ -883,7 +902,7 @@ unsafe fn create_window() -> Result<HWND, String> {
         96,
         None,
         None,
-        instance,
+        Some(instance),
         None,
     )
     .map_err(|e| e.to_string())?;
@@ -903,7 +922,7 @@ pub fn run_app(config: AppConfig, paths: AppPaths) -> Result<(), String> {
         app.rebuild();
         if let Err(e) = register(h, &app.cfg.general.hotkey) {
             MessageBoxW(
-                h,
+                Some(h),
                 &HSTRING::from(format!("热键注册失败，可使用托盘打开。\n{e}")),
                 w!("RustRun"),
                 MB_ICONWARNING,
@@ -914,7 +933,7 @@ pub fn run_app(config: AppConfig, paths: AppPaths) -> Result<(), String> {
         let result = loop {
             match GetMessageW(&mut msg, None, 0, 0).0 {
                 0 => break Ok(()),
-                -1 => break Err(windows::core::Error::from_win32().to_string()),
+                -1 => break Err(windows::core::Error::from_thread().to_string()),
                 _ => {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -927,7 +946,7 @@ pub fn run_app(config: AppConfig, paths: AppPaths) -> Result<(), String> {
         drop(app);
         let _ = DestroyWindow(h);
         if !font.is_invalid() {
-            let _ = DeleteObject(font);
+            let _ = DeleteObject(font.into());
         }
         result
     }
@@ -981,7 +1000,7 @@ mod tests {
             let f = app.font;
             drop(app);
             DestroyWindow(h).unwrap();
-            let _ = DeleteObject(f);
+            let _ = DeleteObject(f.into());
         }
     }
 }

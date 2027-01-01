@@ -43,7 +43,7 @@ unsafe fn lightning() -> windows::core::Result<HICON> {
     let color = CreateBitmap(32, 32, 1, 32, Some(pixels.as_ptr().cast()));
     let mask = CreateBitmap(32, 32, 1, 1, Some([0u8; 128].as_ptr().cast()));
     let result = if color.is_invalid() || mask.is_invalid() {
-        Err(windows::core::Error::from_win32())
+        Err(windows::core::Error::from_thread())
     } else {
         CreateIconIndirect(&ICONINFO {
             fIcon: TRUE,
@@ -52,8 +52,8 @@ unsafe fn lightning() -> windows::core::Result<HICON> {
             ..Default::default()
         })
     };
-    let _ = DeleteObject(color);
-    let _ = DeleteObject(mask);
+    let _ = DeleteObject(color.into());
+    let _ = DeleteObject(mask.into());
     result
 }
 
@@ -120,7 +120,7 @@ impl TrayIcon {
                 self.data.hWnd,
                 None,
             );
-            let _ = PostMessageW(self.data.hWnd, WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(self.data.hWnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
         }
     }
