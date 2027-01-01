@@ -44,7 +44,12 @@ cargo test -- --include-ignored --test-threads=1
 
 # 构建 Release 单文件可执行程序
 cargo build --release
+
+# 单独测量同步搜索耗时（微秒）
+cargo test --release --locked search_baseline -- --ignored --nocapture
 ```
+
+基准使用 1000 个合成应用，每组预热后采样 101 次。第一轮关闭窗口搜索，输出固定输入的结果摘要供同一工具链下做回归对比。第二轮关闭应用搜索，保留实时窗口枚举。两轮都启用其他默认本地插件，均不包含 UI 绘制、图标或 Everything 回包时间。
 
 产物位于 `target\release\rustrun.exe`。
 

@@ -2,7 +2,7 @@ use crate::config::AppConfig;
 use crate::core::model::{
     BuiltInIcon, IconKey, ResultAction, SearchResult, SystemCommandKind,
 };
-use crate::core::pinyin::PinyinIndex;
+use crate::core::pinyin::{PinyinIndex, PreparedQuery};
 use crate::plugins::{Plugin, QueryContext};
 use std::sync::OnceLock;
 
@@ -46,14 +46,14 @@ impl SystemCmdEntry {
     }
 
     /// 对标题与全部别名执行匹配，返回 `(得分, 标题内命中字符下标)`
-    fn match_query(&self, query: &str) -> Option<(i32, Vec<usize>)> {
+    fn match_query(&self, query: &PreparedQuery) -> Option<(i32, Vec<usize>)> {
         let mut best: Option<(i32, Vec<usize>)> = self
             .title_index
-            .match_query(query)
+            .match_prepared(query)
             .map(|m| (m.score, m.matched_indices));
 
         for alias_idx in &self.alias_indices {
-            if let Some(m) = alias_idx.match_query(query) {
+            if let Some(m) = alias_idx.match_prepared(query) {
                 // 别名命中略低于标题直接命中，但命中片段更长时仍可胜出
                 let score = m.score - 15;
                 if best.as_ref().map_or(true, |(best_score, _)| score > *best_score) {
@@ -181,10 +181,11 @@ impl Plugin for SystemCmdPlugin {
         if query.is_empty() {
             return Vec::new();
         }
+        let prepared = PreparedQuery::new(query);
 
         let mut results = Vec::new();
         for entry in cmd_table() {
-            let Some((match_score, matched_indices)) = entry.match_query(query) else {
+            let Some((match_score, matched_indices)) = entry.match_query(&prepared) else {
                 continue;
             };
             results.push(SearchResult {

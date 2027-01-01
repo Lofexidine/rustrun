@@ -2,7 +2,7 @@ use crate::config::AppConfig;
 use crate::core::model::{
     BuiltInIcon, IconKey, ResultAction, SearchResult, SecondaryAction,
 };
-use crate::core::pinyin::PinyinIndex;
+use crate::core::pinyin::{PinyinIndex, PreparedQuery};
 use crate::plugins::{Plugin, QueryContext};
 
 /// 枚举得到的单个可见顶层窗口
@@ -227,15 +227,15 @@ impl WindowWalkerPlugin {
     }
 
     /// 对单个窗口执行标题/进程名匹配，返回 `(匹配分, 标题命中下标)`
-    fn match_window(window: &WindowInfo, query: &str) -> Option<(i32, Vec<usize>)> {
+    fn match_window(window: &WindowInfo, query: &PreparedQuery) -> Option<(i32, Vec<usize>)> {
         let mut best: Option<(i32, Vec<usize>)> = None;
 
-        if let Some(m) = PinyinIndex::new(&window.title).match_query(query) {
+        if let Some(m) = PinyinIndex::new(&window.title).match_prepared(query) {
             best = Some((m.score, m.matched_indices));
         }
 
         if !window.process_name.is_empty() {
-            if let Some(m) = PinyinIndex::new(&window.process_name).match_query(query) {
+            if let Some(m) = PinyinIndex::new(&window.process_name).match_prepared(query) {
                 // 进程名命中略低于标题命中
                 let score = m.score - 30;
                 if best.as_ref().map_or(true, |(best_score, _)| score > *best_score) {
@@ -334,6 +334,7 @@ impl Plugin for WindowWalkerPlugin {
             return Vec::new();
         }
 
+        let prepared = PreparedQuery::new(query_text);
         let base_score = if prefix_mode { 880 } else { 620 };
         let mut results = Vec::new();
         for window in &windows {
@@ -341,7 +342,7 @@ impl Plugin for WindowWalkerPlugin {
                 results.push(Self::build_result(window, base_score, Vec::new()));
                 continue;
             }
-            let Some((match_score, matched_indices)) = Self::match_window(window, query_text)
+            let Some((match_score, matched_indices)) = Self::match_window(window, &prepared)
             else {
                 continue;
             };

@@ -34,19 +34,25 @@ use windows::{
 pub const WIDTH: f32 = 680.;
 pub const SEARCH: f32 = 58.;
 pub const ROW: f32 = 54.;
-pub const FOOT: f32 = 26.;
-pub const PAD: f32 = 6.;
-pub const RADIUS: f32 = 14.;
+pub const FOOT: f32 = 30.;
+pub const PAD: f32 = 8.;
+pub const RADIUS: f32 = 18.;
 pub fn height(rows: usize) -> f32 {
     PAD * 2. + SEARCH + ROW * rows as f32 + FOOT
 }
-pub(super) fn input_color(p: &ThemePalette) -> [f32; 4] {
-    let mut c = p.window_bg;
-    for i in 0..3 {
-        c[i] += (p.input_bg[i] - c[i]) * p.input_bg[3];
+fn category(id: &str) -> &str {
+    match id {
+        "apps" => "应用",
+        "window_walker" => "窗口",
+        "calculator" => "计算器",
+        "unit_converter" => "单位换算",
+        "system_cmd" => "系统命令",
+        "win_settings" => "系统设置",
+        "everything" => "文件",
+        "web_search" => "网页",
+        "shell" => "终端",
+        other => other,
     }
-    c[3] = 1.;
-    c
 }
 type Brush = ID2D1SolidColorBrush;
 fn color([r, g, b, a]: [f32; 4]) -> D2D1_COLOR_F {
@@ -79,7 +85,52 @@ unsafe fn brush(rt: &ID2D1RenderTarget, c: [f32; 4]) -> WinResult<Brush> {
     (*table.add(8))(rt.as_raw(), &color(c), std::ptr::null(), &mut out).ok()?;
     Ok(Brush::from_raw(out))
 }
+struct Formats {
+    title: IDWriteTextFormat,
+    small: IDWriteTextFormat,
+    badge: IDWriteTextFormat,
+    symbol: IDWriteTextFormat,
+}
+impl Formats {
+    unsafe fn new(write: &IDWriteFactory) -> WinResult<Self> {
+        let format = |size| -> WinResult<IDWriteTextFormat> {
+            let fmt = write.CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("zh-CN"),
+            )?;
+            fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let sign = write.CreateEllipsisTrimmingSign(&fmt)?;
+            fmt.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                },
+                &sign,
+            )?;
+            Ok(fmt)
+        };
+        let title = format(16.)?;
+        let small = format(12.)?;
+        let badge = format(12.)?;
+        badge.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        let symbol = format(18.)?;
+        symbol.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        Ok(Self {
+            title,
+            small,
+            badge,
+            symbol,
+        })
+    }
+}
 pub struct LauncherRenderer {
+    formats: Option<Formats>,
     hwnd: HWND,
     factory: ID2D1Factory,
     write: IDWriteFactory,
@@ -96,6 +147,7 @@ impl LauncherRenderer {
                 write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                     .map_err(|e| e.to_string())?,
                 target: None,
+                formats: None,
                 icons: HashMap::new(),
             })
         }
@@ -113,6 +165,7 @@ impl LauncherRenderer {
     }
     pub fn release_transient_resources(&mut self) {
         self.icons.clear();
+        self.formats = None;
         self.target = None;
     }
     pub fn render(&mut self, f: &RenderFrame<'_>) -> Result<(), String> {
@@ -145,35 +198,16 @@ impl LauncherRenderer {
         let muted = brush(rt, p.text_secondary)?;
         let highlight = brush(rt, p.text_highlight)?;
         let fill = brush(rt, p.accent)?;
-        let format = |size| -> WinResult<IDWriteTextFormat> {
-            let fmt = self.write.CreateTextFormat(
-                w!("Microsoft YaHei UI"),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                w!("zh-CN"),
-            )?;
-            fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            let sign = self.write.CreateEllipsisTrimmingSign(&fmt)?;
-            fmt.SetTrimming(
-                &DWRITE_TRIMMING {
-                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                    ..Default::default()
-                },
-                &sign,
-            )?;
-            Ok(fmt)
-        };
-        let title = format(16.)?;
-        let small = format(12.)?;
-        let note = format(11.)?;
-        let badge = format(11.)?;
-        badge.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-        let symbol = format(18.)?;
-        symbol.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        if self.formats.is_none() {
+            self.formats = Some(Formats::new(&self.write)?);
+        }
+        let Formats {
+            title,
+            small,
+            badge,
+            symbol,
+        } = self.formats.as_ref().unwrap();
+        let white = brush(rt, [1.; 4])?;
         let box_at = |rect, r, c| {
             fill.SetColor(&color(c));
             rt.FillRoundedRectangle(
@@ -189,7 +223,7 @@ impl LauncherRenderer {
                     fmt: &IDWriteTextFormat,
                     b: D2D_RECT_F,
                     pen: &Brush,
-                    indices: &[usize]|
+                    matches: Option<(&[usize], &Brush)>|
          -> WinResult<()> {
             if s.is_empty() {
                 return Ok(());
@@ -201,18 +235,20 @@ impl LauncherRenderer {
                 b.bottom - b.top,
             )?;
             // 匹配器按字符计数，DirectWrite 按 UTF-16 码元计数。
-            let mut offset = 0;
-            for (i, ch) in s.chars().enumerate() {
-                let length = ch.len_utf16() as u32;
-                if indices.contains(&i) {
-                    let range = DWRITE_TEXT_RANGE {
-                        startPosition: offset,
-                        length,
-                    };
-                    layout.SetDrawingEffect(&highlight, range)?;
-                    layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range)?;
+            if let Some((indices, effect)) = matches {
+                let mut offset = 0;
+                for (i, ch) in s.chars().enumerate() {
+                    let length = ch.len_utf16() as u32;
+                    if indices.contains(&i) {
+                        let range = DWRITE_TEXT_RANGE {
+                            startPosition: offset,
+                            length,
+                        };
+                        layout.SetDrawingEffect(effect, range)?;
+                        layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range)?;
+                    }
+                    offset += length;
                 }
-                offset += length;
             }
             rt.DrawTextLayout(pt(b.left, b.top), &layout, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             Ok(())
@@ -224,12 +260,9 @@ impl LauncherRenderer {
             bg[3] = 1.;
             rt.Clear(Some(&color(bg)));
             let card = rect(0.5, 0.5, WIDTH - 0.5, h - 0.5);
-            box_at(card, RADIUS, bg);
-            box_at(
-                rect(PAD, PAD, WIDTH - PAD, PAD + SEARCH),
-                10.,
-                input_color(p),
-            );
+            let escape = rect(WIDTH - 64., 21., WIDTH - 21., 45.);
+            box_at(escape, 7., p.badge_bg);
+            text("Esc", badge, escape, &muted, None)?;
             fill.SetColor(&color(p.border));
             rt.DrawRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
@@ -259,18 +292,17 @@ impl LauncherRenderer {
                 let selected = i == f.selected_index;
                 if selected || Some(i) == f.hover_index {
                     box_at(
-                        rect(10., y + 2., 670., y + 52.),
-                        8.,
+                        rect(PAD, y + 2., WIDTH - PAD, y + ROW - 2.),
+                        10.,
                         if selected {
                             p.row_selected_bg
                         } else {
                             p.row_hover_bg
                         },
                     );
-                    if selected {
-                        box_at(rect(10., y + 13., 13., y + 41.), 1.5, p.accent);
-                    }
                 }
+                let foreground = if selected { &white } else { &ink };
+                let secondary = if selected { &white } else { &muted };
                 let icon = rect(24., y + 11., 56., y + 43.);
                 if !self.icons.contains_key(&res.icon) && matches!(res.icon, IconKey::FilePath(_)) {
                     if let Some(d) = f
@@ -328,64 +360,90 @@ impl LauncherRenderer {
                         },
                         _ => "▤",
                     };
-                    let mut tint = p.accent;
+                    let mut tint = if selected { [1.; 4] } else { p.accent };
                     tint[3] = 0.16;
                     box_at(icon, 8., tint);
-                    text(glyph, &symbol, icon, &highlight, &[])?;
+                    text(
+                        glyph,
+                        symbol,
+                        icon,
+                        if selected { &white } else { &highlight },
+                        None,
+                    )?;
                 }
                 let pending = f.confirm_pending_id == Some(res.id.as_str());
-                let x = if pending { 534. } else { 560. };
+                let x = if pending { 525. } else { 587. };
                 text(
                     &res.title,
-                    &title,
+                    title,
                     rect(70., y + 4., x - 8., y + 29.),
-                    &ink,
-                    &res.matched_indices,
+                    foreground,
+                    Some((
+                        &res.matched_indices,
+                        if selected { &white } else { &highlight },
+                    )),
                 )?;
                 text(
                     &res.subtitle,
-                    &small,
+                    small,
                     rect(70., y + 28., x - 8., y + 48.),
-                    &muted,
-                    &[],
+                    secondary,
+                    None,
                 )?;
                 let tag = rect(x, y + 15., 658., y + 39.);
-                box_at(
-                    tag,
-                    7.,
-                    if pending {
-                        [0.95, 0.32, 0.08, 0.32]
-                    } else {
-                        p.badge_bg
-                    },
-                );
+                if pending {
+                    box_at(tag, 7., [0.75, 0.16, 0.10, 1.]);
+                }
                 text(
                     if pending {
                         "再次按 Enter 确认"
                     } else {
-                        res.plugin_id
+                        category(res.plugin_id)
                     },
-                    &badge,
+                    badge,
                     tag,
-                    if pending { &ink } else { &muted },
-                    &[],
+                    if pending { &white } else { secondary },
+                    None,
                 )?;
             }
             let y = h - PAD - FOOT;
+            if !f.results.is_empty() {
+                box_at(rect(18., y + 2., WIDTH - 18., y + 3.), 0., p.divider);
+            }
+            let hint = if !f.status_hint.is_empty() {
+                f.status_hint
+            } else if f.results.is_empty() {
+                "RustRun"
+            } else {
+                "↑ ↓  选择"
+            };
             text(
-                "Enter 打开 · Ctrl+Shift+Enter 管理员 · Ctrl+O 目录 · Ctrl+C 复制 · Esc 隐藏",
-                &note,
-                rect(19., y, 466., y + FOOT),
+                hint,
+                small,
+                rect(22., y + 4., 225., y + FOOT + 2.),
                 &muted,
-                &[],
+                None,
             )?;
-            text(
-                f.status_hint,
-                &note,
-                rect(470., y, 660., y + FOOT),
-                &highlight,
-                &[],
-            )?;
+            if !f.results.is_empty() {
+                text(
+                    "Ctrl + O  目录     Ctrl + C  复制     Ctrl + Shift + Enter  管理员",
+                    small,
+                    rect(231., y + 4., 566., y + FOOT + 2.),
+                    &muted,
+                    None,
+                )?;
+                let key = rect(575., y + 6., WIDTH - 20., y + 30.);
+                box_at(key, 6., p.badge_bg);
+                text("Enter  执行", badge, key, &ink, None)?;
+            } else {
+                text(
+                    "应用 · 文件 · 窗口",
+                    small,
+                    rect(543., y + 4., WIDTH - 18., y + FOOT + 2.),
+                    &muted,
+                    None,
+                )?;
+            }
             Ok(())
         })();
         rt.EndDraw(None, None)?;
@@ -454,8 +512,22 @@ mod tests {
                 };
                 renderer.render(&frame).unwrap();
                 assert_eq!(renderer.icons.len(), 1);
+                let fmt = renderer.formats.as_ref().unwrap().title.as_raw();
+                renderer
+                    .render(&RenderFrame {
+                        confirm_pending_id: None,
+                        selected_index: 1,
+                        hover_index: Some(0),
+                        ..frame
+                    })
+                    .unwrap();
+                assert_eq!(renderer.formats.as_ref().unwrap().title.as_raw(), fmt);
                 renderer.release_transient_resources();
-                assert!(renderer.icons.is_empty() && renderer.target.is_none());
+                assert!(
+                    renderer.icons.is_empty()
+                        && renderer.target.is_none()
+                        && renderer.formats.is_none()
+                );
             }
             drop(renderer);
             DestroyWindow(h).unwrap();
